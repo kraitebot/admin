@@ -50,6 +50,7 @@ Not released. The app needs the matching engine changes in `kraitebot/core`.
 - [IMPROVED] Dialogs, menus and tables work with a keyboard and a screen reader, and motion respects the reduced-motion setting.
 - [IMPROVED] CI installs the locked package versions and runs the JavaScript tests. The test run blocks outside web calls.
 - [DEPENDENCIES] AI Bridge 2 replaces Prism, and the Telegram notification channel is installed.
+- [SECURITY] Laravel 13.49, Symfony 8.2, the passkey libraries, Livewire, Guzzle, Predis 3.8 and Vite 8.4 replace versions with published advisories. Composer and npm audits report none.
 
 ## [0.56.0] — 2026-09-28
 
