@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-use App\Http\Controllers\DashboardController;
-use Illuminate\Database\Schema\Blueprint;
+use App\Services\Dashboard\ActivityFeed;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Kraite\Core\Models\Account;
+use Tests\Support\CoreSchema;
 
 /**
  * The dashboard "Recent bot activity" feed must surface EVERY currently-open
@@ -17,30 +17,7 @@ use Kraite\Core\Models\Account;
  * 30 most recent events.
  */
 beforeEach(function (): void {
-    Schema::create('positions', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->string('status');
-        $table->string('parsed_trading_pair')->nullable();
-        $table->string('direction')->nullable();
-        $table->string('quantity')->nullable();
-        $table->string('opening_price')->nullable();
-        $table->string('closing_price')->nullable();
-        $table->decimal('pnl', 20, 8)->nullable();
-        $table->boolean('was_waped')->default(false);
-        $table->dateTime('opened_at')->nullable();
-        $table->dateTime('closed_at')->nullable();
-    });
-
-    Schema::create('orders', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('position_id');
-        $table->string('type');
-        $table->string('status');
-        $table->string('price')->nullable();
-        $table->string('quantity')->nullable();
-        $table->dateTime('filled_at')->nullable();
-    });
+    CoreSchema::create('positions', 'orders');
 });
 
 afterEach(function (): void {
@@ -58,9 +35,9 @@ function buildActivityFeed(int $accountId): array
     $account = new Account;
     $account->id = $accountId;
 
-    $method = new ReflectionMethod(DashboardController::class, 'activityFeed');
+    $method = new ReflectionMethod(ActivityFeed::class, 'activityFeed');
 
-    return $method->invoke(new DashboardController, $account);
+    return $method->invoke(app(ActivityFeed::class), $account);
 }
 
 it('keeps every active position in the feed despite newer closed-position churn', function (): void {

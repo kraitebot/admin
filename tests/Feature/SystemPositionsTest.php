@@ -3,9 +3,9 @@
 declare(strict_types=1);
 
 use App\Models\User;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Tests\Support\CoreSchema;
 
 /*
 |--------------------------------------------------------------------------
@@ -21,66 +21,9 @@ use Illuminate\Support\Facades\Schema;
 
 function stubPositionTables(): void
 {
-    Schema::create('api_systems', function (Blueprint $t): void {
-        $t->id();
-        $t->string('name');
-        $t->boolean('is_exchange')->default(true);
-    });
-    Schema::create('accounts', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('user_id');
-        $t->unsignedBigInteger('api_system_id');
-        $t->timestamps();
-        $t->softDeletes(); // Account model uses SoftDeletes — binding queries it
-    });
-    Schema::create('exchange_symbols', function (Blueprint $t): void {
-        $t->id();
-        $t->string('token')->nullable();
-        $t->decimal('mark_price', 20, 8)->nullable();
-        // api_format_price() reads these when the engine formats PnL.
-        $t->unsignedTinyInteger('price_precision')->default(2);
-        $t->decimal('tick_size', 20, 8)->nullable();
-        // Margin-ratio estimate reads the stored bracket table.
-        $t->text('leverage_brackets')->nullable();
-    });
-    Schema::create('positions', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('account_id');
-        $t->unsignedBigInteger('exchange_symbol_id')->nullable();
-        $t->string('parsed_trading_pair')->nullable();
-        $t->string('direction');
-        $t->tinyInteger('is_open')->default(1);
-        $t->decimal('first_profit_price', 20, 8)->nullable();
-        $t->decimal('opening_price', 20, 8)->nullable();
-        $t->decimal('quantity', 20, 8)->nullable();
-        $t->unsignedInteger('total_limit_orders')->default(4);
-        $t->timestamps();
-    });
-    Schema::create('orders', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('position_id');
-        $t->string('type');
-        $t->string('status');
-        $t->string('exchange_order_id')->nullable();
-        $t->decimal('quantity', 20, 8)->nullable();
-        $t->decimal('price', 20, 8)->nullable();
-        $t->timestamps();
-    });
+    CoreSchema::create('api_systems', 'accounts', 'exchange_symbols', 'positions', 'orders');
     // ExchangeSymbol auto-eager-loads its price history relation.
-    Schema::create('exchange_symbol_prices', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('exchange_symbol_id');
-        $t->decimal('price', 20, 8)->nullable();
-        $t->timestamps();
-    });
-    Schema::create('account_balance_history', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('account_id');
-        $t->decimal('total_maintenance_margin', 20, 5)->default(0);
-        $t->decimal('total_margin_balance', 20, 5)->default(0);
-        $t->decimal('total_unrealized_profit', 20, 5)->default(0);
-        $t->timestamps();
-    });
+    CoreSchema::create('exchange_symbol_prices', 'account_balance_history');
 }
 
 afterEach(function (): void {
@@ -98,10 +41,10 @@ function seedRedAccount(int $userId): array
     $ex = DB::table('api_systems')->insertGetId(['name' => 'Binance']);
     $accountId = DB::table('accounts')->insertGetId(['user_id' => $userId, 'api_system_id' => $ex]);
     // Corridor: TP at 100, deepest rung at 80, mark at 82 → (100-82)/(100-80) = 90%.
-    $symbol = DB::table('exchange_symbols')->insertGetId(['token' => 'SOL', 'mark_price' => 82]);
+    $symbol = DB::table('exchange_symbols')->insertGetId(['token' => 'SOL', 'mark_price' => 82, 'price_precision' => 2]);
     $positionId = DB::table('positions')->insertGetId([
         'account_id' => $accountId, 'exchange_symbol_id' => $symbol,
-        'parsed_trading_pair' => 'SOLUSDT', 'direction' => 'LONG', 'is_open' => 1,
+        'parsed_trading_pair' => 'SOLUSDT', 'direction' => 'LONG', 'status' => 'active',
         'first_profit_price' => 100, 'opening_price' => 95, 'quantity' => 2,
         'total_limit_orders' => 4, 'created_at' => now(),
     ]);
@@ -138,12 +81,12 @@ it('gates the positions surfaces to sysadmins', function (): void {
 it('lists only accounts holding open positions, with exact margin ratio, pnl and red roll-up', function (): void {
     stubPositionTables();
     $admin = User::factory()->create(['is_admin' => true, 'email' => 'pos-admin@kraite.test']);
-    $owner = User::factory()->create(['name' => 'Karine Esnault', 'email' => 'pos-owner@kraite.test']);
+    $owner = User::factory()->create(['name' => 'Sample Trader', 'email' => 'pos-owner@kraite.test']);
     [$accountId] = seedRedAccount($owner->id);
 
     // Idle account (no open positions) must NOT appear.
     $idle = DB::table('accounts')->insertGetId(['user_id' => $owner->id, 'api_system_id' => DB::table('api_systems')->insertGetId(['name' => 'Bybit'])]);
-    DB::table('positions')->insert(['account_id' => $idle, 'direction' => 'LONG', 'is_open' => 0, 'created_at' => now()]);
+    DB::table('positions')->insert(['account_id' => $idle, 'direction' => 'LONG', 'status' => 'closed', 'created_at' => now()]);
 
     $response = $this->actingAs($admin)
         ->get('https://admin.kraite.test/system/positions/data')
@@ -151,7 +94,7 @@ it('lists only accounts holding open positions, with exact margin ratio, pnl and
 
     $response->assertJsonCount(1, 'accounts')
         ->assertJsonPath('accounts.0.id', $accountId)
-        ->assertJsonPath('accounts.0.owner', 'Karine Esnault')
+        ->assertJsonPath('accounts.0.owner', 'Sample Trader')
         ->assertJsonPath('accounts.0.exchange', 'Binance')
         ->assertJsonPath('accounts.0.positions', 1)
         ->assertJsonPath('accounts.0.margin_ratio', 5)
@@ -190,10 +133,10 @@ it('splits an expanded account into longs and shorts with exact rung and alpha f
 
     // A healthy SHORT on the same account: TP 50, deepest rung 70, mark 54
     // → (50-54)/(50-70) = 20% → green. One of three rungs filled.
-    $symbol = DB::table('exchange_symbols')->insertGetId(['token' => 'ETH', 'mark_price' => 54]);
+    $symbol = DB::table('exchange_symbols')->insertGetId(['token' => 'ETH', 'mark_price' => 54, 'price_precision' => 2]);
     $shortId = DB::table('positions')->insertGetId([
         'account_id' => $accountId, 'exchange_symbol_id' => $symbol,
-        'parsed_trading_pair' => 'ETHUSDT', 'direction' => 'SHORT', 'is_open' => 1,
+        'parsed_trading_pair' => 'ETHUSDT', 'direction' => 'SHORT', 'status' => 'active',
         'first_profit_price' => 50, 'opening_price' => 55, 'quantity' => 1,
         'total_limit_orders' => 3, 'created_at' => now(),
     ]);
@@ -203,7 +146,7 @@ it('splits an expanded account into longs and shorts with exact rung and alpha f
     ]);
     // Foreign position on ANOTHER account must never leak in.
     $foreign = DB::table('accounts')->insertGetId(['user_id' => $owner->id, 'api_system_id' => 1]);
-    DB::table('positions')->insert(['account_id' => $foreign, 'direction' => 'SHORT', 'is_open' => 1, 'created_at' => now()]);
+    DB::table('positions')->insert(['account_id' => $foreign, 'direction' => 'SHORT', 'status' => 'active', 'created_at' => now()]);
 
     $response = $this->actingAs($admin)
         ->get("https://admin.kraite.test/system/positions/{$accountId}/positions")
@@ -262,7 +205,7 @@ it('orders accounts worst-first by roll-up depth', function (): void {
     $symbol = DB::table('exchange_symbols')->insertGetId(['token' => 'BTC', 'mark_price' => 190]);
     $pid = DB::table('positions')->insertGetId([
         'account_id' => $greenAccount, 'exchange_symbol_id' => $symbol,
-        'direction' => 'LONG', 'is_open' => 1, 'first_profit_price' => 200,
+        'direction' => 'LONG', 'status' => 'active', 'first_profit_price' => 200,
         'opening_price' => 195, 'quantity' => 1, 'total_limit_orders' => 2, 'created_at' => now(),
     ]);
     DB::table('orders')->insert(['position_id' => $pid, 'type' => 'LIMIT', 'status' => 'NEW', 'exchange_order_id' => 'g1', 'quantity' => 2, 'price' => 100]);
@@ -290,7 +233,10 @@ it('renders the positions page for admins with the live state seeded', function 
 });
 
 it('drops a filled rung from the ladder and names the pending-rung distance alpha limit', function (): void {
-    $view = file_get_contents(resource_path('views/system/positions.blade.php'));
+    $view = (string) $this->actingAs(User::factory()->create(['is_admin' => true]))
+        ->get('https://admin.kraite.test/system/positions')
+        ->assertSuccessful()
+        ->getContent();
 
     expect($view)
         // A filled rung is no longer a target, so it leaves the corridor.
@@ -301,4 +247,83 @@ it('drops a filled rung from the ladder and names the pending-rung distance alph
         ->toContain('<span>Alpha limit <span class="text-fg-1 font-bold tabular-nums"')
         ->toContain('<span>Alpha path <span class="font-bold tabular-nums"')
         ->not->toContain('Next rung');
+});
+
+it('reports a failed read as an error instead of an empty book', function (): void {
+    stubPositionTables();
+    $admin = User::factory()->create(['is_admin' => true]);
+    [$accountId] = seedRedAccount(User::factory()->create()->id);
+    Schema::drop('account_balance_history');
+
+    $this->actingAs($admin)->getJson('https://admin.kraite.test/system/positions/data')->assertStatus(500);
+
+    $this->actingAs($admin)
+        ->get('https://admin.kraite.test/system/positions')
+        ->assertOk()
+        ->assertViewHas('positions', ['accounts' => null])
+        ->assertSee('Positions could not be loaded.');
+
+    Schema::drop('orders');
+
+    $this->actingAs($admin)
+        ->getJson("https://admin.kraite.test/system/positions/{$accountId}/positions")
+        ->assertStatus(500);
+});
+
+it('leaves out positions of deleted accounts and dates the profit figure', function (): void {
+    stubPositionTables();
+    $admin = User::factory()->create(['is_admin' => true]);
+    [$accountId] = seedRedAccount(User::factory()->create()->id);
+    [$deletedId] = seedRedAccount(User::factory()->create()->id);
+    DB::table('accounts')->where('id', $deletedId)->update(['deleted_at' => now()]);
+    DB::table('account_balance_history')->update(['created_at' => gmdate('Y-m-d H:i:s', time() - 3600)]);
+
+    $response = $this->actingAs($admin)
+        ->getJson('https://admin.kraite.test/system/positions/data')
+        ->assertOk()
+        ->assertJsonCount(1, 'accounts')
+        ->assertJsonPath('accounts.0.id', $accountId);
+
+    expect($response->json('accounts.0.pnl_age_seconds'))->toBeGreaterThanOrEqual(3600)->toBeLessThan(3660);
+});
+
+it('reads the mark prices of all open positions in one query', function (): void {
+    stubPositionTables();
+    $admin = User::factory()->create(['is_admin' => true]);
+    foreach (range(1, 3) as $ignored) {
+        seedRedAccount(User::factory()->create()->id);
+    }
+
+    DB::enableQueryLog();
+    $this->actingAs($admin)->getJson('https://admin.kraite.test/system/positions/data')->assertOk();
+    $priceQueries = collect(DB::getQueryLog())->filter(fn (array $query): bool => str_contains($query['query'], 'exchange_symbol_prices'));
+
+    expect($priceQueries)->toHaveCount(1);
+});
+
+it('shows the mark price of a position that has no ladder yet', function (): void {
+    stubPositionTables();
+    $admin = User::factory()->create(['is_admin' => true]);
+    $exchange = DB::table('api_systems')->insertGetId(['name' => 'Binance']);
+    $account = DB::table('accounts')->insertGetId(['user_id' => $admin->id, 'api_system_id' => $exchange]);
+    $symbol = DB::table('exchange_symbols')->insertGetId(['token' => 'SOL', 'mark_price' => 82, 'price_precision' => 2]);
+    DB::table('positions')->insert(['account_id' => $account, 'exchange_symbol_id' => $symbol, 'direction' => 'LONG', 'status' => 'active', 'created_at' => now()]);
+
+    $response = $this->actingAs($admin)
+        ->getJson("https://admin.kraite.test/system/positions/{$account}/positions")
+        ->assertSuccessful()
+        ->assertJsonPath('longs.0.ladder', null)
+        ->assertJsonPath('longs.0.mark_price', 82);
+
+    expect($response->json('longs'))->toHaveCount(1);
+    $this->actingAs($admin)->get('https://admin.kraite.test/system/positions')->assertSee('fmtPrice(pos.mark_price)', false);
+});
+
+it('tells assistive technology which account and side are open', function (): void {
+    stubPositionTables();
+
+    $this->actingAs(User::factory()->create(['is_admin' => true]))
+        ->get('https://admin.kraite.test/system/positions')
+        ->assertSee(':aria-expanded="!! expanded[acc.id]"', false)
+        ->assertSee(':aria-pressed="expanded[acc.id]?.tab === t"', false);
 });

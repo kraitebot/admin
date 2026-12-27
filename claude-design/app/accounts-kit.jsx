@@ -216,8 +216,7 @@ const AcctCopy = ({ text, label, full }) => {
   const [done, setDone] = React.useState(false);
   const copy = () => {
     const ok = () => { setDone(true); setTimeout(() => setDone(false), 1400); };
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok).catch(ok);
-    else ok();
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok, () => {});
   };
   return (
     <button type="button" onClick={copy}

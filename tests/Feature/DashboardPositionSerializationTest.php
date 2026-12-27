@@ -2,30 +2,39 @@
 
 declare(strict_types=1);
 
-use App\Http\Controllers\DashboardController;
-use Illuminate\Database\Schema\Blueprint;
+use App\Services\Dashboard\AccountKpis;
+use App\Services\Dashboard\Candles;
+use App\Services\Dashboard\PositionCards;
+use App\Services\Dashboard\PositionGeometry;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Kraite\Core\Models\ExchangeSymbol;
 use Kraite\Core\Models\Order;
 use Kraite\Core\Models\Position;
 use Kraite\Core\Models\Symbol;
+use Tests\Support\CoreSchema;
 
 beforeEach(function (): void {
-    Schema::create('orders', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('position_id');
-        $table->string('type');
-        $table->string('status');
-        $table->string('exchange_order_id')->nullable();
-        $table->decimal('price', 20, 8)->nullable();
-        $table->decimal('quantity', 20, 8)->nullable();
-    });
+    CoreSchema::create('orders');
 });
 
 afterEach(function (): void {
     Schema::dropIfExists('orders');
 });
+
+/** The trader's dashboard as the browser receives it. */
+function renderedDashboard(): string
+{
+    CoreSchema::create('api_systems', 'accounts', 'symbols', 'exchange_symbols', 'exchange_symbol_prices', 'candles', 'positions', 'account_balance_history', 'market_regime_snapshots');
+    $trader = App\Models\User::factory()->create();
+    DB::table('accounts')->insert([
+        'user_id' => $trader->id,
+        'api_system_id' => DB::table('api_systems')->insertGetId(['name' => 'Binance', 'canonical' => 'binance']),
+        'name' => 'Main',
+    ]);
+
+    return (string) test()->actingAs($trader)->get(route('dashboard'))->assertOk()->getContent();
+}
 
 it('excludes a cancelled ladder order after its replacement is created', function (): void {
     $positionId = 588;
@@ -77,8 +86,8 @@ it('excludes a cancelled ladder order after its replacement is created', functio
     $position->setRelation('exchangeSymbol', $exchangeSymbol);
     $position->setRelation('orders', Order::query()->orderBy('id')->get());
 
-    $method = new ReflectionMethod(DashboardController::class, 'serializePosition');
-    $serialized = $method->invoke(new DashboardController, $position, []);
+    $method = new ReflectionMethod(PositionCards::class, 'serializePosition');
+    $serialized = $method->invoke(app(PositionCards::class), $position, []);
 
     expect($position->orders->where('type', 'LIMIT'))->toHaveCount(5)
         ->and($serialized['total_limits'])->toBe(4)
@@ -93,16 +102,16 @@ it('excludes a cancelled ladder order after its replacement is created', functio
         ->and(array_column($serialized['limits'], 'status'))->not->toContain('CANCELLED')
         ->and($serialized['stop_loss_price'])->toBe('0.2')
         ->and($serialized['max_pain'])->toBe('151.79540000')
-        ->and($serialized['max_pain_formatted'])->toBe('151.7954')
+        ->and($serialized['max_pain_formatted'])->toBe('151.80')
         ->and($serialized['take_profit_distance_pct'])->toBe('3.04')
         ->and($serialized['next_limit_distance_pct'])->toBe('6.05')
         ->and($serialized['track']['sl_pct'])->toBe(100.0);
 });
 
 it('calculates the remaining TP and limit moves in opposite directions for longs and shorts', function (): void {
-    $controller = new DashboardController;
-    $takeProfit = new ReflectionMethod(DashboardController::class, 'takeProfitDistancePercent');
-    $nextLimit = new ReflectionMethod(DashboardController::class, 'nextLimitDistancePercent');
+    $controller = app(PositionGeometry::class);
+    $takeProfit = new ReflectionMethod(PositionGeometry::class, 'takeProfitDistancePercent');
+    $nextLimit = new ReflectionMethod(PositionGeometry::class, 'nextLimitDistancePercent');
 
     expect($takeProfit->invoke($controller, '0.813246', '0.870134', 'LONG'))->toBe('7.00')
         ->and($nextLimit->invoke($controller, '0.813246', '0.7933', 'LONG'))->toBe('2.45')
@@ -111,9 +120,9 @@ it('calculates the remaining TP and limit moves in opposite directions for longs
 });
 
 it('reports no remaining move after crossing a target and omits distances without usable prices', function (): void {
-    $controller = new DashboardController;
-    $takeProfit = new ReflectionMethod(DashboardController::class, 'takeProfitDistancePercent');
-    $nextLimit = new ReflectionMethod(DashboardController::class, 'nextLimitDistancePercent');
+    $controller = app(PositionGeometry::class);
+    $takeProfit = new ReflectionMethod(PositionGeometry::class, 'takeProfitDistancePercent');
+    $nextLimit = new ReflectionMethod(PositionGeometry::class, 'nextLimitDistancePercent');
 
     expect($takeProfit->invoke($controller, '0.88', '0.87', 'LONG'))->toBe('0.00')
         ->and($nextLimit->invoke($controller, '0.79', '0.80', 'LONG'))->toBe('0.00')
@@ -123,7 +132,7 @@ it('reports no remaining move after crossing a target and omits distances withou
 });
 
 it('renders maximum pain between live price and unrealized pnl', function (): void {
-    $view = file_get_contents(resource_path('views/dashboard.blade.php'));
+    $view = renderedDashboard();
 
     expect($view)
         ->toContain('grid grid-cols-3 items-center')
@@ -138,8 +147,8 @@ it('renders maximum pain between live price and unrealized pnl', function (): vo
 });
 
 it('groups active position disaster loss by direction and sums live pnl', function (): void {
-    $method = new ReflectionMethod(DashboardController::class, 'openPositionKpis');
-    $metrics = $method->invoke(new DashboardController, [
+    $method = new ReflectionMethod(AccountKpis::class, 'openPositionKpis');
+    $metrics = $method->invoke(app(AccountKpis::class), [
         ['direction' => 'LONG', 'max_pain' => '100.10', 'pnl' => '-3.10'],
         ['direction' => 'SHORT', 'max_pain' => '50.20', 'pnl' => '-2.20'],
     ], '1000.00');
@@ -153,17 +162,9 @@ it('groups active position disaster loss by direction and sums live pnl', functi
     ]);
 });
 
-it('keeps the new disaster aggregates scoped to the web dashboard payload', function (): void {
-    $controller = file_get_contents(app_path('Http/Controllers/DashboardController.php'));
-
-    expect($controller)
-        ->toContain("'kpis' => \$this->webKpis(\$account, \$positions),")
-        ->toContain("'kpis' => \$this->kpis(\$account, \$positions),");
-});
-
 it('keeps one direction useful without understating another direction with missing max pain', function (): void {
-    $method = new ReflectionMethod(DashboardController::class, 'openPositionKpis');
-    $controller = new DashboardController;
+    $method = new ReflectionMethod(AccountKpis::class, 'openPositionKpis');
+    $controller = app(AccountKpis::class);
     $metrics = $method->invoke($controller, [
         ['direction' => 'SHORT', 'max_pain' => '100.10', 'pnl' => '-3.10'],
         ['direction' => 'LONG', 'max_pain' => null, 'pnl' => '-2.20'],
@@ -188,8 +189,8 @@ it('keeps one direction useful without understating another direction with missi
 });
 
 it('reports zero exposure with no active positions and no percentage without a portfolio balance', function (): void {
-    $method = new ReflectionMethod(DashboardController::class, 'openPositionKpis');
-    $controller = new DashboardController;
+    $method = new ReflectionMethod(AccountKpis::class, 'openPositionKpis');
+    $controller = app(AccountKpis::class);
 
     expect($method->invoke($controller, [], '1000.00'))->toBe([
         'open_long_max_pain_total' => '0.00',
@@ -209,8 +210,8 @@ it('reports zero exposure with no active positions and no percentage without a p
 });
 
 it('keeps TP and PX on their lifecycle stages after WAP and reserves the final stage for SL', function (): void {
-    $method = new ReflectionMethod(DashboardController::class, 'trackGeometry');
-    $controller = new DashboardController;
+    $method = new ReflectionMethod(PositionGeometry::class, 'trackGeometry');
+    $controller = app(PositionGeometry::class);
 
     $fresh = $method->invoke($controller, 0, 4, 50.0);
     $waped = $method->invoke($controller, 1, 4, 50.0);
@@ -296,8 +297,8 @@ it('uses SL as the live-price destination after every limit has filled', functio
     $position->setRelation('exchangeSymbol', $exchangeSymbol);
     $position->setRelation('orders', Order::query()->where('position_id', $positionId)->orderBy('id')->get());
 
-    $method = new ReflectionMethod(DashboardController::class, 'serializePosition');
-    $serialized = $method->invoke(new DashboardController, $position, []);
+    $method = new ReflectionMethod(PositionCards::class, 'serializePosition');
+    $serialized = $method->invoke(app(PositionCards::class), $position, []);
 
     expect($serialized['filled_count'])->toBe(4)
         ->and($serialized['alpha_limit_pct'])->toBe('0.0')
@@ -315,7 +316,7 @@ it('uses SL as the live-price destination after every limit has filled', functio
 });
 
 it('states the account plainly on the dashboard when there is nothing to switch between', function (): void {
-    $view = file_get_contents(resource_path('views/dashboard.blade.php'));
+    $view = renderedDashboard();
 
     expect($view)
         // Same rule as Projections: one account reads as a label, not a menu.
@@ -325,27 +326,26 @@ it('states the account plainly on the dashboard when there is nothing to switch 
 });
 
 it('names the timeframe behind every direction dot in its help text', function (): void {
-    $view = file_get_contents(resource_path('views/dashboard.blade.php'));
-    $controller = file_get_contents(app_path('Http/Controllers/DashboardController.php'));
+    CoreSchema::create('kraite');
+    DB::table('kraite')->where('id', 1)->update(['timeframes' => json_encode(['1h', '4h', '1d'])]);
 
-    expect($controller)
-        // The help text names the engine's own spans instead of hardcoding them.
-        ->toContain("'dotTimeframes' => \$this->dotTimeframes(),");
-
-    expect($view)
-        ->toContain('$dotSpans = collect($dotTimeframes ?? [])')
-        ->toContain('One dot per time span, longest first')
-        // An engine with no configured spans still gets a readable sentence.
-        ->toContain("\$dotSpansSentence = \$dotSpans === ''")
-        ->toContain('One dot per time span, longest first, reading left to right.')
+    expect(renderedDashboard())
+        // The engine's own spans, longest first.
+        ->toMatch('/reading left to right: [^.]*1d[^.]*4h[^.]*1h/')
         ->toContain('Hover a dot to see which span it is');
 });
 
-it('orders the direction dots longest span first', function (): void {
-    $method = new ReflectionMethod(DashboardController::class, 'dotTimeframes');
-    $timeframes = $method->invoke(new DashboardController);
+it('still explains the direction dots when the engine names no spans', function (): void {
+    DB::table('kraite')->where('id', 1)->update(['timeframes' => json_encode([])]);
 
-    $seconds = (new ReflectionClass(DashboardController::class))->getConstant('TIMEFRAME_SECONDS');
+    expect(renderedDashboard())->toContain('One dot per time span, longest first, reading left to right.');
+});
+
+it('orders the direction dots longest span first', function (): void {
+    $method = new ReflectionMethod(Candles::class, 'dotTimeframes');
+    $timeframes = $method->invoke(app(Candles::class));
+
+    $seconds = (new ReflectionClass(Candles::class))->getConstant('TIMEFRAME_SECONDS');
     $lengths = array_map(fn (string $tf): int => $seconds[$tf], $timeframes);
 
     expect($lengths)->toBe(collect($lengths)->sortDesc()->values()->all());

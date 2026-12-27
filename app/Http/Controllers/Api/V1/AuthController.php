@@ -11,15 +11,14 @@ use App\Services\MobileTokenIssuer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 use Kraite\Core\Models\AppPushDevice;
+use Laravel\Sanctum\PersonalAccessToken;
 
 final class AuthController extends Controller
 {
     public function store(LoginRequest $request, MobileTokenIssuer $tokens): JsonResponse
     {
         $user = $request->authenticate();
-        $deviceName = $request->string('device_name')->trim()->toString() ?: 'Kraite iPhone';
-
-        return response()->json($tokens->issue($user, $deviceName));
+        return response()->json($tokens->issue($user, $request->string('device_name')->toString()));
     }
 
     public function destroy(LogoutRequest $request): JsonResponse
@@ -38,7 +37,12 @@ final class AuthController extends Controller
                     ]);
             }
 
-            $request->user()?->currentAccessToken()?->delete();
+            // A cookie session carries no stored token to revoke.
+            $token = $request->user()?->currentAccessToken();
+
+            if ($token instanceof PersonalAccessToken) {
+                $token->delete();
+            }
         });
 
         return response()->json(status: 204);

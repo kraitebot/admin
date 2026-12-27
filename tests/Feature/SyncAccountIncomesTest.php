@@ -3,11 +3,11 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Kraite\Core\Commands\Cronjobs\SyncAccountIncomesCommand;
 use Kraite\Core\Models\Account;
+use Tests\Support\CoreSchema;
 
 /**
  * The income sync mirrors the exchange's own ledger. Beyond "it stores rows",
@@ -20,24 +20,7 @@ use Kraite\Core\Models\Account;
 beforeEach(function (): void {
     $this->travelTo(CarbonImmutable::parse('2026-07-29 12:00:00'));
 
-    Schema::create('accounts', function (Blueprint $table): void {
-        $table->id();
-        $table->dateTime('incomes_synced_from')->nullable();
-        $table->timestamps();
-        $table->softDeletes();
-    });
-    Schema::create('account_incomes', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->string('tran_id');
-        $table->string('income_type', 32);
-        $table->string('symbol', 32)->nullable();
-        $table->decimal('income', 20, 8);
-        $table->string('asset', 16)->nullable();
-        $table->dateTime('occurred_at');
-        $table->timestamps();
-        $table->unique(['account_id', 'tran_id', 'income_type', 'symbol']);
-    });
+    CoreSchema::create('accounts', 'account_incomes');
 });
 
 afterEach(function (): void {
@@ -175,6 +158,25 @@ it('walks forward through pages when the exchange fills one', function (): void 
         // The second page resumes just after the newest record of the first.
         ->and($command->calls[1]['start'])->toBeGreaterThan($command->calls[0]['start'])
         ->and(DB::table('account_incomes')->count())->toBe(1001);
+});
+
+it('stamps a first import only once it has caught up with today', function (): void {
+    $fullPage = [];
+    for ($i = 0; $i < 1000; $i++) {
+        $fullPage[] = incomeRecord('t'.$i, 'REALIZED_PNL', '0.01000000', '2026-05-20 10:00:00');
+    }
+
+    // More full pages than one run may read, then the short page that ends it.
+    $command = fakeIncomeSync([...array_fill(0, 40, $fullPage), [incomeRecord('later', 'REALIZED_PNL', '2.00000000', '2026-07-25 10:00:00')]]);
+
+    $account = syncIncomes($command);
+
+    expect($command->calls)->toHaveCount(40)
+        ->and($account->incomes_synced_from)->toBeNull();
+
+    (new ReflectionMethod($command, 'syncAccount'))->invoke($command, $account);
+
+    expect($account->fresh()->incomes_synced_from->toDateString())->toBe('2026-04-29');
 });
 
 it('never narrows the window it has already declared authoritative', function (): void {

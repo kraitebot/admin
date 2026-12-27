@@ -4,61 +4,18 @@ declare(strict_types=1);
 
 use App\Models\User;
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\CoreSchema;
 
 beforeEach(function (): void {
-    Schema::create('personal_access_tokens', function (Blueprint $table): void {
-        $table->id();
-        $table->morphs('tokenable');
-        $table->text('name');
-        $table->string('token', 64)->unique();
-        $table->text('abilities')->nullable();
-        $table->timestamp('last_used_at')->nullable();
-        $table->timestamp('expires_at')->nullable()->index();
-        $table->timestamps();
-    });
 
-    Schema::create('api_systems', function (Blueprint $table): void {
-        $table->id();
-        $table->string('name');
-    });
-
-    Schema::create('accounts', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('user_id');
-        $table->unsignedBigInteger('api_system_id');
-        $table->string('name');
-        $table->boolean('is_active')->default(false);
-        $table->boolean('can_trade')->default(false);
-        $table->timestamps();
-        $table->softDeletes();
-    });
-
-    Schema::create('positions', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->unsignedBigInteger('exchange_symbol_id')->nullable();
-        $table->string('parsed_trading_pair')->nullable();
-        $table->string('status');
-        $table->string('direction')->nullable();
-        $table->unsignedTinyInteger('leverage')->nullable();
-        $table->dateTime('opened_at')->nullable();
-        $table->dateTime('closed_at')->nullable();
-        $table->decimal('opening_price', 20, 8)->nullable();
-        $table->decimal('closing_price', 20, 8)->nullable();
-        $table->decimal('margin', 20, 8)->nullable();
-        $table->decimal('quantity', 20, 8)->nullable();
-        $table->decimal('pnl', 20, 8)->nullable();
-        $table->boolean('was_waped')->default(false);
-        $table->boolean('was_fast_traded')->default(false);
-        $table->timestamps();
-    });
+    CoreSchema::create('api_systems', 'accounts', 'positions', 'orders');
 });
 
 afterEach(function (): void {
+    Schema::dropIfExists('orders');
     Schema::dropIfExists('positions');
     Schema::dropIfExists('accounts');
     Schema::dropIfExists('api_systems');
@@ -255,4 +212,78 @@ it('cursor-paginates stable closed history without duplicates', function (): voi
     expect($firstIds->intersect($secondIds))->toBeEmpty()
         ->and($firstIds->merge($secondIds)->sort()->values()->all())->toBe($before)
         ->and(DB::table('positions')->orderBy('id')->pluck('id')->all())->toBe($before);
+});
+
+it('refuses a positions cursor the database cannot read', function (array $parameters): void {
+    Sanctum::actingAs(User::factory()->create(), ['dashboard:read']);
+    $cursor = rtrim(strtr(base64_encode(json_encode($parameters, JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+
+    $this->getJson('https://api.kraite.com/v1/positions?cursor='.$cursor)
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('cursor');
+})->with([
+    'not a date' => [['closed_at' => 'bad', 'id' => '1e50', '_pointsToNextItems' => false]],
+    'wrong column' => [['sent_at' => '2026-02-01 00:00:00', 'id' => 1, '_pointsToNextItems' => true]],
+    'negative id' => [['closed_at' => '2026-02-01 00:00:00', 'id' => -1, '_pointsToNextItems' => true]],
+]);
+
+it('leaves the result of a position without a known direction unknown, like the summary does', function (): void {
+    $owner = User::factory()->create();
+    $accountId = createMobilePositionsAccount($owner, 'Directionless');
+    $row = [
+        'account_id' => $accountId, 'status' => 'closed', 'closed_at' => now(), 'opening_price' => 100,
+        'closing_price' => 110, 'quantity' => 1, 'pnl' => null, 'created_at' => now(), 'updated_at' => now(),
+    ];
+    DB::table('positions')->insert([...$row, 'direction' => null]);
+    Sanctum::actingAs($owner, ['dashboard:read']);
+
+    $this->getJson('https://api.kraite.com/v1/positions?account_id='.$accountId)
+        ->assertOk()
+        ->assertJsonPath('data.history.positions.0.pnl', null)
+        ->assertJsonPath('data.history.summary.realized_pnl', null)
+        ->assertJsonPath('data.history.summary.wins', 0);
+});
+
+it('sends the weighted entry of an averaged position, and a result that matches it', function (): void {
+    $owner = User::factory()->create();
+    $accountId = createMobilePositionsAccount($owner, 'Averaged journal');
+    $closed = fn (array $overrides): int => DB::table('positions')->insertGetId($overrides + [
+        'account_id' => $accountId, 'status' => 'closed', 'direction' => 'LONG', 'leverage' => 10,
+        'opened_at' => now()->subHours(2), 'closed_at' => now()->subHour(), 'opening_price' => 100,
+        'closing_price' => 90, 'margin' => 100, 'quantity' => 3, 'pnl' => null,
+        'created_at' => now(), 'updated_at' => now(),
+    ]);
+    $averaged = $closed(['was_waped' => true]);
+    $plain = $closed(['closed_at' => now()->subMinutes(90), 'quantity' => 1]);
+    DB::table('orders')->insert([
+        ['position_id' => $averaged, 'type' => 'MARKET', 'status' => 'FILLED', 'side' => 'BUY', 'quantity' => 1, 'price' => 100],
+        ['position_id' => $averaged, 'type' => 'LIMIT', 'status' => 'FILLED', 'side' => 'BUY', 'quantity' => 2, 'price' => 70],
+    ]);
+
+    Sanctum::actingAs($owner, ['dashboard:read']);
+
+    // 80 is the weighted entry: (1×100 + 2×70) / 3. Result (90 − 80) × 3 = 30.
+    $this->getJson('https://api.kraite.com/v1/positions?account_id='.$accountId)
+        ->assertOk()
+        ->assertJsonPath('data.history.positions.0.id', $averaged)
+        ->assertJsonPath('data.history.positions.0.entry_price', '80')
+        ->assertJsonPath('data.history.positions.0.pnl', '30')
+        ->assertJsonPath('data.history.positions.1.id', $plain)
+        ->assertJsonPath('data.history.positions.1.entry_price', '100')
+        ->assertJsonPath('data.history.positions.1.pnl', '-10')
+        ->assertJsonPath('data.history.summary.wins', 1)
+        ->assertJsonPath('data.history.summary.losses', 1)
+        ->assertJsonPath('data.history.summary.realized_pnl', '20');
+});
+
+it('offers no abandoned connection test as an account on the phone', function (): void {
+    $owner = User::factory()->create();
+    $accountId = createMobilePositionsAccount($owner, 'Real one');
+    createMobilePositionsAccount($owner, 'Connection test for account 99');
+    Sanctum::actingAs($owner, ['dashboard:read']);
+
+    $this->getJson('https://api.kraite.com/v1/positions')
+        ->assertOk()
+        ->assertJsonCount(1, 'data.accounts')
+        ->assertJsonPath('data.accounts.0.id', $accountId);
 });

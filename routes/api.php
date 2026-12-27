@@ -24,43 +24,58 @@ Route::domain(config('domains.api'))->group(function (): void {
 
     Route::prefix('v1')->group(function (): void {
         Route::post('/auth/token', [AuthController::class, 'store'])
+            ->name('api.auth.token.store')
             ->middleware('throttle:10,1');
         Route::get('/auth/passkey/options', [PasskeyController::class, 'authenticationOptions'])
+            ->name('api.auth.passkey.options')
             ->middleware('throttle:10,1');
         Route::post('/auth/passkey/token', [PasskeyController::class, 'authenticate'])
+            ->name('api.auth.passkey.token')
             ->middleware('throttle:10,1');
 
         Route::middleware(['auth:sanctum', 'trader', 'ability:dashboard:read'])->group(function (): void {
             Route::delete('/auth/token', [AuthController::class, 'destroy'])
-                ->middleware('throttle:10,1');
+                ->name('api.auth.token.destroy')
+                ->middleware('throttle:10,1,api-delete-auth-token');
             Route::get('/dashboard', DashboardController::class)
-                ->middleware('throttle:30,1');
+                ->name('api.dashboard')
+                ->middleware('throttle:30,1,api-get-dashboard');
             Route::get('/positions', PositionsController::class)
-                ->middleware('throttle:30,1');
+                ->name('api.positions')
+                ->middleware('throttle:30,1,api-get-positions');
             Route::get('/projections', ProjectionsController::class)
-                ->middleware('throttle:30,1');
+                ->name('api.projections')
+                ->middleware('throttle:30,1,api-get-projections');
             Route::get('/notifications', NotificationController::class)
-                ->middleware('throttle:30,1');
+                ->name('api.notifications.index')
+                ->middleware('throttle:30,1,api-get-notifications');
             Route::patch('/notifications/read', [NotificationController::class, 'markRead'])
-                ->middleware('throttle:30,1');
+                ->name('api.notifications.read')
+                ->middleware('throttle:30,1,api-patch-notifications-read');
             Route::put('/push-devices/current', [PushDeviceController::class, 'store'])
-                ->middleware('throttle:10,1');
+                ->name('api.push-devices.current')
+                ->middleware('throttle:10,1,api-put-push-devices-current');
             Route::get('/accounts', [AccountController::class, 'mobileData'])
                 ->name('api.accounts.index')
-                ->middleware('throttle:30,1');
+                ->middleware('throttle:30,1,api-get-accounts');
             Route::get('/passkeys', [PasskeyController::class, 'index'])
-                ->middleware('throttle:30,1');
+                ->name('api.passkeys.index')
+                ->middleware('throttle:30,1,api-get-passkeys');
             Route::get('/passkeys/register/options', [PasskeyController::class, 'registrationOptions'])
-                ->middleware('throttle:10,1');
+                ->name('api.passkeys.register.options')
+                ->middleware('throttle:10,1,api-get-passkeys-register-options');
             // Answering the "you appear to be in <country>" offer. A read token
             // is enough: this only records a reporting preference, and refusing
             // it here would leave the phone unable to dismiss its own dialog.
             Route::post('/profile/day-basis-hint', [ProfileController::class, 'resolveDayBasisHint'])
-                ->middleware('throttle:10,1');
+                ->name('api.profile.day-basis-hint')
+                ->middleware('throttle:10,1,api-post-profile-day-basis-hint');
             Route::post('/passkeys', [PasskeyController::class, 'store'])
-                ->middleware('throttle:10,1');
+                ->name('api.passkeys.store')
+                ->middleware('throttle:10,1,api-post-passkeys');
             Route::delete('/passkeys/{passkey}', [PasskeyController::class, 'destroy'])
-                ->middleware('throttle:10,1');
+                ->name('api.passkeys.destroy')
+                ->middleware('throttle:10,1,api-delete-passkeys');
 
             // Anything that can change live trading configuration sits
             // behind a second ability, so a read-only token issued before
@@ -68,13 +83,13 @@ Route::domain(config('domains.api'))->group(function (): void {
             Route::middleware('ability:accounts:write')->group(function (): void {
                 Route::get('/accounts/quotes', [AccountController::class, 'quotes'])
                     ->name('api.accounts.quotes')
-                    ->middleware('throttle:10,1');
+                    ->middleware('throttle:10,1,api-get-accounts-quotes');
                 Route::patch('/accounts', [AccountController::class, 'update'])
                     ->name('api.accounts.update')
-                    ->middleware('throttle:10,1');
+                    ->middleware('throttle:10,1,api-patch-accounts');
                 Route::patch('/accounts/trading/disable', [AccountController::class, 'disableTrading'])
                     ->name('api.accounts.trading.disable')
-                    ->middleware('throttle:10,1');
+                    ->middleware('throttle:10,1,api-patch-accounts-trading-disable');
             });
         });
     });

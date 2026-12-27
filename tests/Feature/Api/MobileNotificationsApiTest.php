@@ -3,22 +3,14 @@
 declare(strict_types=1);
 
 use App\Models\User;
-use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
+use Kraite\Core\Models\AppPushDevice;
 use Laravel\Sanctum\Sanctum;
 
 beforeEach(function (): void {
-    Schema::create('personal_access_tokens', function (Blueprint $table): void {
-        $table->id();
-        $table->morphs('tokenable');
-        $table->text('name');
-        $table->string('token', 64)->unique();
-        $table->text('abilities')->nullable();
-        $table->timestamp('last_used_at')->nullable();
-        $table->timestamp('expires_at')->nullable()->index();
-        $table->timestamps();
-    });
 });
 
 afterEach(function (): void {
@@ -143,6 +135,108 @@ it('rejects unauthenticated, Android, and malformed push registrations', functio
         ->assertJsonValidationErrors('expo_push_token');
 
     expect(DB::table('app_push_devices')->count())->toBe(0);
+});
+
+function mobileCursor(array $parameters): string
+{
+    return rtrim(strtr(base64_encode(json_encode($parameters, JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+}
+
+it('marks events read by the id it served when the stored content has none', function (?string $content): void {
+    $trader = User::factory()->create();
+    insertNotificationLog($trader->id, 'app', 'event-1', 'Plain', now()->subMinute());
+    insertNotificationLog($trader->id, 'app', 'event-2', 'Stays unread', now()->subMinutes(2));
+    DB::table('notification_logs')->where('content_dump->id', 'event-1')->update(['content_dump' => $content]);
+    Sanctum::actingAs($trader, ['dashboard:read']);
+
+    $served = $this->getJson('https://api.kraite.com/v1/notifications')->assertOk()->json('data.notifications.0.id');
+
+    $this->patchJson('https://api.kraite.com/v1/notifications/read', ['event_ids' => [$served]])
+        ->assertOk()
+        ->assertJsonPath('data.unread_count', 1);
+})->with([
+    'no content' => [null],
+    'empty object' => ['{}'],
+    'plain text' => ['plain text'],
+    'numeric id' => ['{"id":7}'],
+]);
+
+it('still marks a normal event read while another row holds unreadable content', function (): void {
+    $trader = User::factory()->create();
+    insertNotificationLog($trader->id, 'app', 'event-1', 'Readable', now());
+    insertNotificationLog($trader->id, 'app', 'event-2', 'Broken', now()->subMinute());
+    DB::table('notification_logs')->where('content_dump->id', 'event-2')->update(['content_dump' => 'not json']);
+    Sanctum::actingAs($trader, ['dashboard:read']);
+
+    $this->patchJson('https://api.kraite.com/v1/notifications/read', ['event_ids' => ['event-1']])
+        ->assertOk()
+        ->assertJsonPath('data.unread_count', 1);
+});
+
+it('refuses a history cursor the database cannot read', function (array $parameters): void {
+    Sanctum::actingAs(User::factory()->create(), ['dashboard:read']);
+
+    $this->getJson('https://api.kraite.com/v1/notifications?cursor='.mobileCursor($parameters))
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('cursor');
+})->with([
+    'not a date' => [['sent_at' => 'bad', 'id' => 1, '_pointsToNextItems' => true]],
+    'impossible date' => [['sent_at' => '2026-02-30 00:00:00', 'id' => 1, '_pointsToNextItems' => true]],
+    'huge id' => [['sent_at' => '2026-02-01 00:00:00', 'id' => 1e50, '_pointsToNextItems' => true]],
+    'overflowing id' => [['sent_at' => '2026-02-01 00:00:00', 'id' => '99999999999999999999', '_pointsToNextItems' => true]],
+    'fractional id' => [['sent_at' => '2026-02-01 00:00:00', 'id' => 1.5, '_pointsToNextItems' => true]],
+    'extra key' => [['sent_at' => '2026-02-01 00:00:00', 'id' => 1, 'x' => 1, '_pointsToNextItems' => true]],
+]);
+
+it('reads the sole pending event from the page it already holds', function (): void {
+    $trader = User::factory()->create();
+    insertNotificationLog($trader->id, 'app', 'event-1', 'Only', now());
+    Sanctum::actingAs($trader, ['dashboard:read']);
+    DB::enableQueryLog();
+
+    $this->getJson('https://api.kraite.com/v1/notifications')
+        ->assertOk()
+        ->assertJsonPath('data.pending_notification.id', 'event-1');
+
+    $reads = collect(DB::getQueryLog())->filter(fn (array $query): bool => str_contains($query['query'], 'notification_logs'));
+    expect($reads)->toHaveCount(2);
+});
+
+it('registers the phone when a parallel first registration wins the insert', function (): void {
+    $trader = User::factory()->create();
+    $other = User::factory()->create();
+    $token = 'ExponentPushToken[raced_device]';
+    $competing = fn () => insertPushDevice($other->id, $token);
+    $raced = false;
+    AppPushDevice::creating(function () use (&$raced, $competing): void {
+        if (! $raced) {
+            $raced = true;
+            $competing();
+        }
+    });
+    Event::listen(TransactionRolledBack::class, function () use ($competing, $token): void {
+        // The winner committed on its own connection, so it outlives our rollback.
+        if (! DB::table('app_push_devices')->where('token_hash', hash('sha256', $token))->exists()) {
+            $competing();
+        }
+    });
+    Sanctum::actingAs($trader, ['dashboard:read']);
+
+    $this->putJson('https://api.kraite.com/v1/push-devices/current', [
+        'expo_push_token' => $token,
+        'platform' => 'ios',
+        'device_name' => 'iPhone',
+    ])->assertOk();
+
+    expect($raced)->toBeTrue()
+        ->and(DB::table('app_push_devices')->count())->toBe(1)
+        ->and(DB::table('app_push_devices')->value('user_id'))->toBe($trader->id);
+});
+
+it('signs out a session that carries no stored token', function (): void {
+    $this->actingAs(User::factory()->create(), 'web')
+        ->deleteJson('https://api.kraite.com/v1/auth/token')
+        ->assertNoContent();
 });
 
 it('returns only the current traders app history newest first with an opaque next cursor', function (): void {

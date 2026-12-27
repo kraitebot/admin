@@ -6,22 +6,13 @@
     //  - the "All accounts" picker is display-only (positions already span all
     //    of the user's accounts); per-account filtering isn't wired yet
     // ---- formatters (shared with partials.position-detail) ----
-    $num = fn (string|int|float $s): float => (float) str_replace(',', '', (string) $s);
-    $usd0 = fn (float|int $n): string => '$' . number_format(round($n));
-    $usdSigned = fn (float $n): string => ($n >= 0 ? '+$' : '−$') . number_format(abs($n), 2);
-    $pctSigned = fn (float $n): string => ($n >= 0 ? '+' : '−') . number_format(abs($n), 2) . '%';
-    $fmtAge = function (float $h): string {
-        if ($h < 1) {
-            return round($h * 60) . 'm';
-        }
-        if ($h < 24) {
-            return round($h) . 'h';
-        }
-        $d = floor($h / 24);
-        $rem = round(fmod($h, 24));
-        return $d . 'd' . ($rem ? ' ' . $rem . 'h' : '');
-    };
-    $fmtTime = fn (?int $ts): string => $ts ? gmdate('M j, H:i', $ts) . ' UTC' : '—';
+    $num = \App\Support\PositionFormat::num(...);
+    $usd0 = \App\Support\PositionFormat::usd0(...);
+    $usdSigned = \App\Support\PositionFormat::usdSigned(...);
+    $pctSigned = \App\Support\PositionFormat::pctSigned(...);
+    $tone = \App\Support\PositionFormat::tone(...);
+    $fmtAge = \App\Support\PositionFormat::age(...);
+    $fmtTime = \App\Support\PositionFormat::time(...);
 
     // close-reason metadata
     $reasonMeta = [
@@ -31,260 +22,18 @@
         'regime' => ['label' => 'REGIME', 'color' => 'var(--bsi-blackswan)'],
     ];
 
-    // ---- aggregate summary strip (from real open positions) ----
-    $longCount = count(array_filter($positions, fn ($p) => $p['side'] === 'long'));
-    $shortCount = count($positions) - $longCount;
-    $exposure = array_sum(array_column($positions, 'notional'));
-    $marginUsed = array_sum(array_column($positions, 'margin'));
-    $unrealized = array_sum(array_column($positions, 'pnl'));
-    $aggRoe = $marginUsed > 0 ? ($unrealized / $marginUsed) * 100 : 0.0;
-    $aggCells = [
-        ['label' => 'Open positions', 'value' => (string) count($positions), 'sub' => $longCount . 'L · ' . $shortCount . 'S', 'tone' => null],
-        ['label' => 'Total exposure', 'value' => $usd0($exposure), 'sub' => 'NOTIONAL', 'tone' => null],
-        ['label' => 'Margin used', 'value' => $usd0($marginUsed), 'sub' => ($exposure > 0 ? round(($marginUsed / $exposure) * 100) : 0) . '% OF NOTIONAL', 'tone' => null],
-        ['label' => 'Unrealized P&L', 'value' => $usdSigned($unrealized), 'sub' => $pctSigned($aggRoe) . ' ROE', 'tone' => $unrealized >= 0 ? 'up' : 'down'],
-        ['label' => 'Capacity', 'value' => count($positions) . ' / 12', 'sub' => 'MAX 6 / DIR', 'tone' => null],
-    ];
-
-    // SSR order matches the Alpine defaults (open: notional desc, closed: pnl
-    // desc) so first paint and first update() agree.
-    usort($positions, fn ($a, $b) => $b['notional'] <=> $a['notional']);
-    usort($closed, fn ($a, $b) => $b['pnl'] <=> $a['pnl']);
     $closedPer = 6;
 
     // shared row cell class strings (color applied per cell to avoid conflicts)
-    $tdNum = 'py-[12px] px-3 border-b border-line-soft whitespace-nowrap tabular-nums font-mono text-[12.5px] text-center';
-    $tdNumClosed = 'py-[11px] px-3 border-b border-line-soft whitespace-nowrap tabular-nums font-mono text-[12.5px] text-right';
+    $tdNum = 'py-[12px] px-3 border-b border-line-soft whitespace-nowrap tabular-nums font-mono text-[12.5px] text-left';
+    $tdNumClosed = 'py-[11px] px-3 border-b border-line-soft whitespace-nowrap tabular-nums font-mono text-[12.5px] text-left';
 @endphp
 
 <x-app-layout active="positions" :title="'Kraite — Positions'">
 
-    <script>
-        // Shared controller for the sortable / filterable / pageable position
-        // tables. Rows are server-rendered <tbody data-row> blocks (main row +
-        // expandable detail row); sorting reorders them in the DOM, filtering
-        // and pagination toggle their visibility.
-        window.posTable = (cfg) => ({
-            // Per-section UI state (which row is expanded, sort, filter, page)
-            // is persisted in a global store keyed by cfg.key, so it survives
-            // the 10s content swap — an expanded row stays open, the chosen
-            // sort/filter/page stick.
-            key: cfg.key || cfg.sortKey,
-            filter: 'ALL',
-            query: '',
-            sortKey: cfg.sortKey,
-            sortDir: 'desc',
-            per: cfg.per || 0,
-            page: 0,
-            pageCount: 1,
-            count: 0,
-            open: null,
-            _store() {
-                if (! window.Alpine.store('posUi')) window.Alpine.store('posUi', {});
-                return window.Alpine.store('posUi');
-            },
-            init() {
-                const s = this._store()[this.key] || {};
-                this.filter = s.filter ?? 'ALL';
-                this.query = s.query ?? '';
-                this.sortKey = s.sortKey ?? cfg.sortKey;
-                this.sortDir = s.sortDir ?? 'desc';
-                this.page = s.page ?? 0;
-                this.open = s.open ?? null;
-                // Typing in the search box is the same event as pressing a
-                // filter: back to page one, collapse any open row, re-filter.
-                this.$watch('query', () => { this.page = 0; this.open = null; this.persist(); this.update(); });
-                this.update();
-            },
-            persist() {
-                this._store()[this.key] = {
-                    filter: this.filter, query: this.query, sortKey: this.sortKey, sortDir: this.sortDir,
-                    page: this.page, open: this.open,
-                };
-            },
-            setFilter(f) { this.filter = f; this.page = 0; this.open = null; this.persist(); this.update(); },
-            clearQuery() { this.query = ''; },
+    {{-- State and helpers live in resources/js/pages/account-positions.js --}}
 
-            /**
-             * Does this row answer the search box? Markets are stored by token
-             * (TOSHI), while a trader naturally types the pair (TOSHIUSDT), so
-             * a query that is the token plus a quote currency still matches.
-             * Side and close reason are searchable too — "short", "stop".
-             */
-            matchesQuery(row) {
-                const q = this.query.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-
-                if (q === '') return true;
-
-                const sym = (row.dataset.sSym || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-                const quotes = ['usdt', 'usdc', 'usd', 'busd', 'perp'];
-
-                if (sym !== '' && (sym.includes(q) || quotes.some((quote) => q === sym + quote))) return true;
-
-                return [row.dataset.side, row.dataset.sReason]
-                    .filter(Boolean)
-                    .some((field) => field.toLowerCase().replace(/[^a-z0-9]/g, '').includes(q));
-            },
-            setSort(key) {
-                this.sortDir = this.sortKey === key ? (this.sortDir === 'asc' ? 'desc' : 'asc') : 'desc';
-                this.sortKey = key;
-                this.persist();
-                this.update();
-            },
-            setPage(p) { this.page = p; this.open = null; this.persist(); this.update(); },
-            toggle(id) { this.open = this.open === id ? null : id; this.persist(); },
-            update() {
-                const table = this.$refs.table;
-                const rows = Array.from(table.querySelectorAll('tbody[data-row]'));
-                const val = (r) => {
-                    const raw = r.getAttribute('data-s-' + this.sortKey) ?? '';
-                    const n = parseFloat(raw);
-                    return isNaN(n) ? raw : n;
-                };
-                rows.sort((a, b) => {
-                    const va = val(a), vb = val(b);
-                    const c = (typeof va === 'string' || typeof vb === 'string')
-                        ? String(va).localeCompare(String(vb))
-                        : va - vb;
-                    return this.sortDir === 'asc' ? c : -c;
-                });
-                rows.forEach((r) => table.appendChild(r));
-                const visible = rows.filter((r) => (this.filter === 'ALL' || r.dataset.side === this.filter) && this.matchesQuery(r));
-                this.count = visible.length;
-                if (this.per) {
-                    this.pageCount = Math.max(1, Math.ceil(visible.length / this.per));
-                    if (this.page > this.pageCount - 1) this.page = this.pageCount - 1;
-                }
-                const from = this.per ? this.page * this.per : 0;
-                const to = this.per ? from + this.per : visible.length;
-                rows.forEach((r) => { r.style.display = 'none'; });
-                visible.forEach((r, i) => { if (i >= from && i < to) r.style.display = ''; });
-            },
-        });
-
-        // Page-level auto-refresh + reconcile. Two independent cadences,
-        // both only while the user is on this page:
-        //   • 10s — re-fetch the page, swap the #posContent fragment, re-init
-        //     the Alpine inside (posTable, x-collapse). Cheap DB read.
-        //   • 5min — reconcile DB vs exchange via the live data() endpoint
-        //     (one call per account). Drift lands in the global `reconcile`
-        //     store keyed by position id, so a drifting row auto-expands and
-        //     shows a warning icon — and survives the 10s content swaps.
-        window.positionsRefresh = (url, dataUrl, accountIds) => ({
-            url,
-            dataUrl,
-            accountIds: accountIds || [],
-            spinning: false,
-            _timer: null,
-            _recTimer: null,
-            init() {
-                if (! window.Alpine.store('reconcile')) {
-                    window.Alpine.store('reconcile', { drift: {}, orderDrift: {}, orphans: 0, checking: false, lastAt: null, asOfSeconds: null, snapshotsMissing: false });
-                }
-                if (this.$refs.content) {
-                    this._timer = setInterval(() => this.refresh(), 10000);
-                    this.reconcile();                                       // initial check on landing
-                    this._recTimer = setInterval(() => this.reconcile(), 300000);  // every 5 min
-                }
-            },
-            // wire:navigate swaps the body but the intervals outlive the DOM
-            destroy() {
-                if (this._timer) clearInterval(this._timer);
-                if (this._recTimer) clearInterval(this._recTimer);
-                this._timer = this._recTimer = null;
-            },
-            async refresh() {
-                const el = this.$refs.content;
-                // Skip while the tab is hidden. This refresh re-fetches and
-                // rebuilds the whole view (DOMParser + innerHTML swap + Alpine
-                // re-init); doing that every 10s in a backgrounded tab churns
-                // memory for hours — what tripped Safari's "significant memory"
-                // reload. The next visible tick picks the data back up.
-                if (! el || this.spinning || document.hidden) {
-                    return;
-                }
-                const started = Date.now();
-                this.spinning = true;
-                try {
-                    const res = await fetch(this.url, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
-                    if (res.ok) {
-                        const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
-                        const fresh = doc.getElementById('posContent');
-                        if (fresh) {
-                            if (window.Alpine?.destroyTree) window.Alpine.destroyTree(el);
-                            el.innerHTML = fresh.innerHTML;
-                            if (window.Alpine?.initTree) window.Alpine.initTree(el);
-                        }
-                    }
-                } finally {
-                    // Hold the spin ≥1s so a fast local fetch still reads as a sync.
-                    setTimeout(() => { this.spinning = false; }, Math.max(0, 1000 - (Date.now() - started)));
-                }
-            },
-            // Live DB-vs-exchange reconcile across every account on the page.
-            async reconcile() {
-                const store = window.Alpine.store('reconcile');
-                // Same hidden-tab guard as refresh() — no exchange re-check work
-                // while the page isn't being looked at.
-                if (store.checking || document.hidden) {
-                    return;
-                }
-                store.checking = true;
-                const drift = {};
-                const orderDrift = {};
-                let orphans = 0;
-                let asOfSeconds = null;
-                let snapshotsMissing = false;
-                // Only PROVEN mismatches count. 'transient' (mid-flight) and
-                // 'unverified' (no snapshot source to check against) are
-                // explicitly not drift — the old catch-all `!== 'synced'`
-                // is how an unreachable exchange read as "12 out of sync".
-                const bad = ['drift', 'db_only', 'exchange_only'];
-                try {
-                    for (const id of this.accountIds) {
-                        const res = await fetch(`${this.dataUrl}?account_id=${id}`, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
-                        if (! res.ok) {
-                            continue;
-                        }
-                        const json = await res.json();
-                        (json.pairs || []).forEach((pair) => {
-                            const posFields = pair.position_drift_fields || [];
-                            const driftingOrders = (pair.orders || []).filter((o) => bad.includes(o.status));
-                            const misaligned = bad.includes(pair.status) || posFields.length > 0 || driftingOrders.length > 0;
-                            // Position-level drift, keyed by DB position id (lines up with rowId).
-                            if (misaligned && pair.db && pair.db.id) {
-                                drift[pair.db.id] = { status: pair.status, posFields, orderDrift: driftingOrders.length };
-                            }
-                            // Per-order drift, keyed by DB order id, so the exact
-                            // order is marked and its exchange values are shown.
-                            driftingOrders.forEach((o) => {
-                                if (o.db && o.db.id) {
-                                    orderDrift[o.db.id] = { status: o.status, fields: o.drift_fields || [], exchange: o.exchange };
-                                }
-                            });
-                        });
-                        orphans += (json.orphan_orders || []).length;
-                        if (json.exchange_snapshots_missing) {
-                            snapshotsMissing = true;
-                        }
-                        if (json.exchange_as_of_seconds !== null && json.exchange_as_of_seconds !== undefined) {
-                            asOfSeconds = Math.max(asOfSeconds ?? 0, json.exchange_as_of_seconds);
-                        }
-                    }
-                    store.drift = drift;
-                    store.orderDrift = orderDrift;
-                    store.orphans = orphans;
-                    store.asOfSeconds = asOfSeconds;
-                    store.snapshotsMissing = snapshotsMissing;
-                    store.lastAt = Date.now();
-                } finally {
-                    store.checking = false;
-                }
-            },
-        });
-    </script>
-
-    <div x-data="positionsRefresh('{{ route('accounts.positions') }}', '{{ route('accounts.positions.data') }}', @js($accounts->pluck('id')->values()))"
+    <div data-positions-page x-data="positionsRefresh('{{ route('accounts.positions') }}', '{{ route('accounts.positions.data') }}', @js($accounts->pluck('id')->values()))"
          @positions-reconcile.window="reconcile()">
 
     {{-- ===================== PAGE HEADER ===================== --}}
@@ -300,25 +49,22 @@
             {{-- live reconcile status (5-min DB↔exchange check) --}}
             <span x-show="$store.reconcile && ($store.reconcile.lastAt || $store.reconcile.checking)" x-cloak
                   class="inline-flex items-center gap-[7px] font-mono text-[10.5px] tracking-[0.04em]"
-                  :class="(Object.keys($store.reconcile?.drift || {}).length + ($store.reconcile?.orphans || 0)) ? 'text-warn' : 'text-fg-mute'">
+                  :class="reconcileStatus($store.reconcile).tone === 'warn' ? 'text-warn' : 'text-fg-mute'">
                 <template x-if="$store.reconcile?.checking">
                     <span class="inline-flex items-center gap-[6px]"><span class="w-1.5 h-1.5 rounded-chip animate-pulse-soft" style="background: var(--info)"></span>Reconciling…</span>
                 </template>
-                <template x-if="!$store.reconcile?.checking && $store.reconcile?.snapshotsMissing">
-                    <span class="inline-flex items-center gap-[6px] text-fg-mute">
-                        <span class="w-1.5 h-1.5 rounded-chip" style="background: var(--fg-mute)"></span>
-                        <span>No exchange picture yet — nothing to compare against</span>
-                    </span>
-                </template>
-                <template x-if="!$store.reconcile?.checking && !$store.reconcile?.snapshotsMissing">
+                <template x-if="!$store.reconcile?.checking">
                     <span class="inline-flex items-center gap-[6px]">
-                        <span class="w-1.5 h-1.5 rounded-chip" :style="`background: ${(Object.keys($store.reconcile?.drift || {}).length + ($store.reconcile?.orphans || 0)) ? 'var(--warn)' : 'var(--pnl-up-fg)'}`"></span>
-                        <span x-text="(Object.keys($store.reconcile?.drift || {}).length + ($store.reconcile?.orphans || 0)) ? ((Object.keys($store.reconcile?.drift || {}).length + ($store.reconcile?.orphans || 0)) + ' out of sync') : 'In sync with exchange'"></span>
+                        <span class="w-1.5 h-1.5 rounded-chip" :style="`background: ${({ ok: 'var(--pnl-up-fg)', warn: 'var(--warn)', mute: 'var(--fg-mute)' })[reconcileStatus($store.reconcile).tone]}`"></span>
+                        <span x-text="reconcileStatus($store.reconcile).text"></span>
                         {{-- age of the engine's exchange snapshot the comparison ran against --}}
                         <span x-show="$store.reconcile?.asOfSeconds !== null" class="text-fg-mute"
                               x-text="'· exchange picture ' + ($store.reconcile.asOfSeconds < 60 ? $store.reconcile.asOfSeconds + 's' : Math.floor($store.reconcile.asOfSeconds / 60) + 'm') + ' old'"></span>
                     </span>
                 </template>
+            </span>
+            <span x-show="stale" x-cloak role="status" class="inline-flex items-center gap-[6px] font-mono text-[10.5px] tracking-[0.04em] text-warn">
+                <span class="w-1.5 h-1.5 rounded-chip" style="background: var(--warn)"></span>Could not refresh — showing older data
             </span>
             <button type="button" @click="refresh()" :disabled="spinning"
                     class="appearance-none font-sans font-semibold rounded-control border cursor-pointer inline-flex items-center gap-[7px] whitespace-nowrap transition-colors duration-fast ease-out active:translate-y-px h-[34px] px-3 text-[12px] bg-transparent text-fg-1 border-line-strong hover:bg-hover disabled:opacity-60">
@@ -335,9 +81,6 @@
             </div>
             <h4 class="font-sans font-semibold text-[22px] text-fg-1 leading-[1.2] tracking-[-0.01em] mb-2">No positions yet</h4>
             <p class="text-[14px] text-fg-3 max-w-[460px] leading-[1.5]">This account hasn't opened or closed a single position. The moment the engine takes its first trade, open positions and realized history will populate here.</p>
-            <span class="mt-5 inline-flex items-center gap-[7px] font-mono text-[10.5px] font-medium tracking-[0.08em] uppercase text-fg-mute">
-                <span class="w-1.5 h-1.5 rounded-chip bg-green-500"></span>Engine running · scanning for entries
-            </span>
         </div>
     @else
     {{-- auto-refreshable region: swapped wholesale on each 10s sync --}}
@@ -364,11 +107,11 @@
             </div>
             <div class="flex items-center gap-4 flex-shrink-0 max-[640px]:w-full max-[640px]:flex-wrap max-[640px]:gap-y-2.5">
                 @include('partials.segmented', ['options' => ['ALL', 'LONG', 'SHORT']])
-                <button type="button" class="inline-flex items-center gap-[9px] h-[34px] border border-line rounded-control bg-surface px-3 cursor-pointer text-[12.5px] text-fg-2 max-w-[280px] transition-colors duration-fast ease-out hover:border-line-strong max-[640px]:max-w-none max-[640px]:flex-1">
+                {{-- Display only: positions already span all of the trader's accounts. --}}
+                <span class="inline-flex items-center gap-[9px] h-[34px] border border-line rounded-control bg-surface px-3 text-[12.5px] text-fg-2 max-w-[280px] max-[640px]:max-w-none max-[640px]:flex-1">
                     <span class="w-[7px] h-[7px] rounded-chip bg-green-500 flex-shrink-0"></span>
                     <span class="whitespace-nowrap overflow-hidden text-ellipsis">All accounts</span>
-                    <x-feathericon-chevron-down class="w-[14px] h-[14px] text-fg-mute" stroke-width="1.75"/>
-                </button>
+                </span>
             </div>
         </div>
 
@@ -405,10 +148,13 @@
                                data-s-pnl="{{ $p['pnl'] }}"
                                data-s-roe="{{ $p['roe'] }}"
                                data-s-age="{{ $p['ageH'] }}">
-                            <tr @click="toggle('{{ $p['sym'] }}')"
-                                :class="(open === '{{ $p['sym'] }}' || $store.reconcile.drift[{{ $p['rowId'] }}]) ? 'bg-hover' : ''"
+                            <tr @click="toggle({{ $p['rowId'] }})"
+                                tabindex="0"
+                                @keydown.enter.self="toggle({{ $p['rowId'] }})"
+                                @keydown.space.self.prevent="toggle({{ $p['rowId'] }})"
+                                :class="(open === {{ $p['rowId'] }} || $store.reconcile.drift[{{ $p['rowId'] }}]) ? 'bg-hover' : ''"
                                 :style="$store.reconcile.drift[{{ $p['rowId'] }}] ? 'box-shadow: inset 3px 0 0 var(--warn)' : ''"
-                                class="cursor-pointer transition-colors duration-fast ease-out hover:bg-hover">
+                                class="align-middle cursor-pointer transition-colors duration-fast ease-out hover:bg-hover">
                                 <td class="py-[12px] pl-5 pr-3 border-b border-line-soft">
                                     <div class="flex items-center gap-2.5 min-w-0">
                                         <span class="w-[26px] h-[26px] rounded-full flex items-center justify-center flex-shrink-0 overflow-hidden bg-surface-3 font-mono font-bold text-[10px] text-fg-2">
@@ -430,25 +176,25 @@
                                         </span>
                                     </div>
                                 </td>
-                                <td class="py-[12px] px-3 border-b border-line-soft text-center">@include('partials.side-tag', ['side' => $p['side'], 'lev' => $p['lev']])</td>
+                                <td class="py-[12px] px-3 border-b border-line-soft text-left">@include('partials.side-tag', ['side' => $p['side'], 'lev' => $p['lev']])</td>
                                 <td class="{{ $tdNum }} text-fg-1">{{ $p['open'] }}</td>
                                 <td class="{{ $tdNum }} text-fg-1">{{ $p['mark'] }}</td>
                                 <td class="{{ $tdNum }} text-warn">{{ $p['liq'] }}</td>
                                 <td class="{{ $tdNum }} text-fg-1">{{ $usd0($p['notional']) }}</td>
                                 <td class="{{ $tdNum }} text-fg-3">{{ $usd0($p['margin']) }}</td>
-                                <td class="{{ $tdNum }} font-semibold {{ $p['pnl'] >= 0 ? 'text-pnlup' : 'text-pnldown' }}">{{ $usdSigned($p['pnl']) }}</td>
-                                <td class="{{ $tdNum }} font-semibold {{ $p['roe'] >= 0 ? 'text-pnlup' : 'text-pnldown' }}">{{ $pctSigned($p['roe']) }}</td>
+                                <td class="{{ $tdNum }} font-semibold {{ $tone($p['pnl']) }}">{{ $usdSigned($p['pnl']) }}</td>
+                                <td class="{{ $tdNum }} font-semibold {{ $tone($p['roe']) }}">{{ $pctSigned($p['roe']) }}</td>
                                 <td class="{{ $tdNum }} text-fg-3">{{ $fmtAge($p['ageH']) }}</td>
-                                <td class="py-[12px] pr-5 pl-1 border-b border-line-soft text-right">
+                                <td class="py-[12px] pr-5 pl-1 border-b border-line-soft text-center">
                                     <span class="inline-flex text-fg-mute transition-transform duration-fast ease-out"
-                                          :style="(open === '{{ $p['sym'] }}' || $store.reconcile.drift[{{ $p['rowId'] }}]) ? 'transform: rotate(180deg)' : ''">
+                                          :style="(open === {{ $p['rowId'] }} || $store.reconcile.drift[{{ $p['rowId'] }}]) ? 'transform: rotate(180deg)' : ''">
                                         <x-feathericon-chevron-down class="w-4 h-4" stroke-width="1.75"/>
                                     </span>
                                 </td>
                             </tr>
-                            <tr :aria-hidden="!(open === '{{ $p['sym'] }}' || $store.reconcile.drift[{{ $p['rowId'] }}])">
+                            <tr :aria-hidden="!(open === {{ $p['rowId'] }} || $store.reconcile.drift[{{ $p['rowId'] }}])">
                                 <td colspan="11" class="p-0 border-0">
-                                    <div x-show="open === '{{ $p['sym'] }}' || $store.reconcile.drift[{{ $p['rowId'] }}]" x-collapse.duration.360ms x-cloak>
+                                    <div x-show="open === {{ $p['rowId'] }} || $store.reconcile.drift[{{ $p['rowId'] }}]" x-collapse.duration.360ms x-cloak>
                                         @include('partials.position-detail', ['p' => $p, 'd' => $d])
                                     </div>
                                 </td>
@@ -458,8 +204,8 @@
                 </table>
             </div>
             <div class="py-3 px-5 border-t border-line-soft flex items-center justify-between gap-3">
-                <span class="font-mono tabular-nums text-[11px] text-fg-mute" x-text="count + ' OPEN · MAX 6 PER DIRECTION'">{{ count($positions) }} OPEN · MAX 6 PER DIRECTION</span>
-                <span class="font-mono text-[11px] text-fg-mute tracking-[0.04em] inline-flex items-center gap-[7px]"><span class="w-1.5 h-1.5 rounded-chip bg-green-500"></span>LIVE · SYNC 3s</span>
+                <span class="font-mono tabular-nums text-[11px] text-fg-mute" x-text="count + ' OPEN'">{{ count($positions) }} OPEN</span>
+                <span class="font-mono text-[11px] text-fg-mute tracking-[0.04em] inline-flex items-center gap-[7px]"><span class="w-1.5 h-1.5 rounded-chip" :style="`background: ${stale ? 'var(--warn)' : 'var(--pnl-up-fg)'}`"></span><span x-text="stale ? 'NOT UPDATING' : 'LIVE · SYNC 10s'">LIVE · SYNC 10s</span></span>
             </div>
         </div>
     </section>
@@ -538,9 +284,12 @@
                                data-s-dur="{{ $p['durH'] }}"
                                data-s-reason="{{ $p['reason'] }}"
                                @if($i >= $closedPer) style="display: none;" @endif>
-                            <tr @click="toggle('{{ $p['sym'] }}')"
-                                :class="open === '{{ $p['sym'] }}' ? 'bg-hover' : ''"
-                                class="cursor-pointer transition-colors duration-fast ease-out hover:bg-hover">
+                            <tr @click="toggle({{ $p['rowId'] }})"
+                                tabindex="0"
+                                @keydown.enter.self="toggle({{ $p['rowId'] }})"
+                                @keydown.space.self.prevent="toggle({{ $p['rowId'] }})"
+                                :class="open === {{ $p['rowId'] }} ? 'bg-hover' : ''"
+                                class="align-middle cursor-pointer transition-colors duration-fast ease-out hover:bg-hover">
                                 <td class="py-[11px] pl-5 pr-3 border-b border-line-soft">
                                     <div class="flex items-center gap-2.5">
                                         <span class="w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 overflow-hidden bg-surface-3 font-mono font-bold text-[10px] text-fg-2">
@@ -556,24 +305,24 @@
                                 <td class="{{ $tdNumClosed }} text-fg-3">{{ $p['entry'] }}</td>
                                 <td class="{{ $tdNumClosed }} text-fg-1">{{ $p['exit'] }}</td>
                                 <td class="{{ $tdNumClosed }} text-fg-3">{{ $fmtAge($p['durH']) }}</td>
-                                <td class="{{ $tdNumClosed }} font-semibold {{ $p['pnl'] >= 0 ? 'text-pnlup' : 'text-pnldown' }}">{{ $usdSigned($p['pnl']) }}</td>
-                                <td class="{{ $tdNumClosed }} font-semibold {{ $p['roe'] >= 0 ? 'text-pnlup' : 'text-pnldown' }}">{{ $pctSigned($p['roe']) }}</td>
+                                <td class="{{ $tdNumClosed }} font-semibold {{ $tone($p['pnl']) }}">{{ $usdSigned($p['pnl']) }}</td>
+                                <td class="{{ $tdNumClosed }} font-semibold {{ $tone($p['roe']) }}">{{ $pctSigned($p['roe']) }}</td>
                                 <td class="py-[11px] px-3 border-b border-line-soft text-left">
                                     <span class="inline-flex items-center gap-[6px] font-mono text-[9.5px] font-bold tracking-[0.08em] uppercase rounded-chip py-[3px] px-2 whitespace-nowrap"
                                           style="color: {{ $rm['color'] }}; background: color-mix(in srgb, {{ $rm['color'] }} 13%, transparent);">
                                         <span class="w-1.5 h-1.5 rounded-chip" style="background: {{ $rm['color'] }};"></span>{{ $rm['label'] }}
                                     </span>
                                 </td>
-                                <td class="py-[11px] pr-5 pl-1 border-b border-line-soft text-right">
+                                <td class="py-[11px] pr-5 pl-1 border-b border-line-soft text-center">
                                     <span class="inline-flex text-fg-mute transition-transform duration-fast ease-out"
-                                          :style="open === '{{ $p['sym'] }}' ? 'transform: rotate(180deg)' : ''">
+                                          :style="open === {{ $p['rowId'] }} ? 'transform: rotate(180deg)' : ''">
                                         <x-feathericon-chevron-down class="w-4 h-4" stroke-width="1.75"/>
                                     </span>
                                 </td>
                             </tr>
-                            <tr :aria-hidden="open !== '{{ $p['sym'] }}'">
+                            <tr :aria-hidden="open !== {{ $p['rowId'] }}">
                                 <td colspan="9" class="p-0 border-0">
-                                    <div x-show="open === '{{ $p['sym'] }}'" x-collapse.duration.360ms x-cloak>
+                                    <div x-show="open === {{ $p['rowId'] }}" x-collapse.duration.360ms x-cloak>
                                         @include('partials.position-detail', ['p' => $p, 'd' => $d])
                                     </div>
                                 </td>
@@ -610,7 +359,8 @@
                         <x-feathericon-chevron-right class="w-3.5 h-3.5" stroke-width="1.75"/>
                     </button>
                 </div>
-                <a href="#" class="text-[12px] font-sans font-semibold no-underline text-accent inline-flex items-center gap-[5px] hover:text-accent-hover">Full history <x-feathericon-arrow-right class="w-[13px] h-[13px]" stroke-width="1.75"/></a>
+                {{-- Placeholder: there is no full-history page yet, so it must not look clickable. --}}
+                <span class="text-[12px] font-sans font-semibold text-fg-mute inline-flex items-center gap-[5px]" title="Not available yet">Full history <x-feathericon-arrow-right class="w-[13px] h-[13px]" stroke-width="1.75"/></span>
             </div>
         </div>
     </section>
@@ -619,5 +369,4 @@
 
     </div>{{-- /positionsRefresh --}}
 
-    <style>[x-cloak] { display: none !important; }</style>
-</x-app-layout>
+    </x-app-layout>

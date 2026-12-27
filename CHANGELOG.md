@@ -2,6 +2,55 @@
 
 All notable changes to the admin.kraite.com project.
 
+## [0.57.0] — 2026-12-27
+
+Not released. The app needs the matching engine changes in `kraitebot/core`.
+
+### Security and sign-in
+
+- [SECURITY] Changing or resetting a password signs out every other browser and the mobile app. The same password strength rule applies at sign-up, on the profile and on the reset link.
+- [SECURITY] Passwords are no longer written to the session, exchange keys and secrets are masked in error text, and security headers limit where forms can be sent.
+- [SECURITY] The read-only SQL workbench rejects disguised comments and locking reads, and stops slow queries.
+- [SECURITY] Traders no longer receive fleet-wide exposure figures in the market-risk feed.
+- [BUG FIX] People without a name on file can complete a password reset.
+
+### Billing
+
+- [BUG FIX] Valid payment notices are no longer refused because of number or text formatting. A repeated notice cannot credit or confirm twice, and a credited amount must be in USDT.
+- [BUG FIX] A plan switch never refunds more than one month, refunds only days that were charged, and does not charge before the trial starts.
+- [BUG FIX] Opening the quick top-up link no longer creates a payment, and a decimal comma no longer multiplies the amount by 100.
+- [CHANGED] Payment order references no longer contain the customer's e-mail address.
+- [CHANGED] Deleting an account is refused while a position is open. It removes sign-in, exchange keys and settings, erases the address and text of past notifications, and keeps payment and wallet records without name or e-mail.
+
+### Accounts and trading controls
+
+- [BUG FIX] A stale tab or an in-flight disable can no longer switch trading back on, and saving tested keys does not lift a hold placed for another reason.
+- [BUG FIX] A connection test vouches only for the keys it tested. Its temporary accounts stay out of pickers, billing and the mobile app.
+- [BUG FIX] A stale settings tab cannot overwrite newer runtime settings.
+
+### Dashboards, positions and projections
+
+- [BUG FIX] Failed or stale readings are shown as such instead of as zero, empty or healthy.
+- [BUG FIX] Averaged trades show the right entry price and result on the web and on the phone, and an unknown result is no longer shown as zero.
+- [BUG FIX] Yearly projections follow the trader's reporting day, and an account switch no longer shows the previous account's data.
+- [BUG FIX] The light and dark switch works after moving to another page, and polling stops when a page is left.
+
+### Backtesting and AI
+
+- [BUG FIX] AI insights and failure triage work again on AI Bridge 2.
+- [BUG FIX] Only a tested configuration can be approved. An approved token accepts new settings, and an archived token cannot be rejected.
+
+### Removed
+
+- [REMOVED] The Commands, Lifecycle and Steps pages, the revenue placeholder, and the manual market-risk override. The lifecycle tables stay in the database.
+
+### Structure, accessibility and tooling
+
+- [IMPROVED] The large controllers are split into services and form requests, and page scripts are bundled modules with their own tests.
+- [IMPROVED] Dialogs, menus and tables work with a keyboard and a screen reader, and motion respects the reduced-motion setting.
+- [IMPROVED] CI installs the locked package versions and runs the JavaScript tests. The test run blocks outside web calls.
+- [DEPENDENCIES] AI Bridge 2 replaces Prism, and the Telegram notification channel is installed.
+
 ## [0.56.0] — 2026-09-28
 
 ### PHP quality gate and package releases

@@ -8,10 +8,12 @@
     $rMeta = $d['closed'] ? ($reasonMeta[$d['reason']] ?? $reasonMeta['manual']) : null;
 
     $orderTypeClasses = [
-        'PROFIT'        => 'text-pnlup bg-pnlup-bg',
+        'PROFIT-LIMIT'  => 'text-pnlup bg-pnlup-bg',
+        'PROFIT-MARKET' => 'text-pnlup bg-pnlup-bg',
         'MARKET'        => 'text-fg-2 bg-surface-3',
         'LIMIT'         => 'text-fg-2 bg-surface-3',
-        'CANCEL-MARKET' => 'text-pnldown bg-pnldown-bg',
+        'MARKET-CANCEL' => 'text-pnldown bg-pnldown-bg',
+        'STOP-MARKET'   => 'text-pnldown bg-pnldown-bg',
     ];
     $orderStatusColors = [
         'FILLED'    => 'var(--pnl-up-fg)',
@@ -19,8 +21,8 @@
         'CANCELLED' => 'var(--fg-mute)',
     ];
 
-    $oh = 'font-mono text-[9px] font-bold tracking-[0.1em] uppercase py-[7px] px-2.5 text-center whitespace-nowrap';
-    $oc = 'py-[9px] px-2.5 border-b border-line-soft text-center whitespace-nowrap font-mono text-[11.5px] tabular-nums text-fg-1';
+    $oh = 'font-mono text-[9px] font-bold tracking-[0.1em] uppercase py-[7px] px-2.5 text-left whitespace-nowrap';
+    $oc = 'py-[9px] px-2.5 border-b border-line-soft text-left whitespace-nowrap font-mono text-[11.5px] tabular-nums text-fg-1';
     $groupBand = 'font-mono text-[9.5px] font-bold tracking-[0.12em] uppercase flex items-center justify-center gap-[7px] py-[7px] px-3';
     $kvRow = 'flex items-baseline justify-between gap-3 py-[5px] border-b border-line-soft last:border-0';
     $kvLabel = 'text-[11px] text-fg-mute whitespace-nowrap';
@@ -68,7 +70,8 @@
                     @if($d['closed'])
                         <span class="font-mono tabular-nums {{ $kvValue }}" style="color: {{ $rMeta['color'] }};">CLOSED · {{ $rMeta['label'] }}</span>
                     @else
-                        <span class="font-mono tabular-nums {{ $kvValue }} text-pnlup">ACTIVE</span>
+                        @php $statusTone = ['ACTIVE' => 'text-pnlup', 'WAPING' => 'text-warn'][$d['status']] ?? 'text-fg-3'; @endphp
+                        <span class="font-mono tabular-nums {{ $kvValue }} {{ $statusTone }}" data-position-status>{{ $d['status'] }}</span>
                     @endif
                 </div>
             </div>
@@ -91,9 +94,9 @@
                 <x-feathericon-database class="w-3 h-3" stroke-width="1.75"/>Sizing
             </div>
             <div class="px-3.5 py-2.5">
-                <div class="{{ $kvRow }}" :style="{!! $driftHas('leverage') !!} ? 'background: color-mix(in srgb, var(--warn) 13%, transparent); border-radius: 4px' : ''"><span class="{{ $kvLabel }}" :class="{!! $driftHas('leverage') !!} ? '!text-warn' : ''">Leverage</span><span class="font-mono tabular-nums {{ $kvValue }} inline-flex items-center gap-1" :class="{!! $driftHas('leverage') !!} ? 'text-warn font-bold' : 'text-fg-1'">{{ $d['leverage'] }}<template x-if="{!! $driftHas('leverage') !!}"><x-feathericon-alert-triangle class="w-3 h-3" stroke-width="2.25"/></template></span></div>
-                <div class="{{ $kvRow }}" :style="{!! $driftHas('margin') !!} ? 'background: color-mix(in srgb, var(--warn) 13%, transparent); border-radius: 4px' : ''"><span class="{{ $kvLabel }}" :class="{!! $driftHas('margin') !!} ? '!text-warn' : ''">Margin</span><span class="font-mono tabular-nums {{ $kvValue }} inline-flex items-center gap-1" :class="{!! $driftHas('margin') !!} ? 'text-warn font-bold' : 'text-fg-1'">{{ $usd0($d['margin']) }}<template x-if="{!! $driftHas('margin') !!}"><x-feathericon-alert-triangle class="w-3 h-3" stroke-width="2.25"/></template></span></div>
-                <div class="{{ $kvRow }}" :style="{!! $driftHas('quantity') !!} ? 'background: color-mix(in srgb, var(--warn) 13%, transparent); border-radius: 4px' : ''"><span class="{{ $kvLabel }}" :class="{!! $driftHas('quantity') !!} ? '!text-warn' : ''">Quantity</span><span class="font-mono tabular-nums {{ $kvValue }} inline-flex items-center gap-1" :class="{!! $driftHas('quantity') !!} ? 'text-warn font-bold' : 'text-fg-1'">{{ $d['qty'] }}<template x-if="{!! $driftHas('quantity') !!}"><x-feathericon-alert-triangle class="w-3 h-3" stroke-width="2.25"/></template></span></div>
+                <div class="{{ $kvRow }}" :style="{{ $driftHas('leverage') }} ? 'background: color-mix(in srgb, var(--warn) 13%, transparent); border-radius: 4px' : ''"><span class="{{ $kvLabel }}" :class="{{ $driftHas('leverage') }} ? '!text-warn' : ''">Leverage</span><span class="font-mono tabular-nums {{ $kvValue }} inline-flex items-center gap-1" :class="{{ $driftHas('leverage') }} ? 'text-warn font-bold' : 'text-fg-1'">{{ $d['leverage'] }}<template x-if="{{ $driftHas('leverage') }}"><x-feathericon-alert-triangle class="w-3 h-3" stroke-width="2.25"/></template></span></div>
+                <div class="{{ $kvRow }}" :style="{{ $driftHas('margin') }} ? 'background: color-mix(in srgb, var(--warn) 13%, transparent); border-radius: 4px' : ''"><span class="{{ $kvLabel }}" :class="{{ $driftHas('margin') }} ? '!text-warn' : ''">Margin</span><span class="font-mono tabular-nums {{ $kvValue }} inline-flex items-center gap-1" :class="{{ $driftHas('margin') }} ? 'text-warn font-bold' : 'text-fg-1'">{{ $usd0($d['margin']) }}<template x-if="{{ $driftHas('margin') }}"><x-feathericon-alert-triangle class="w-3 h-3" stroke-width="2.25"/></template></span></div>
+                <div class="{{ $kvRow }}" :style="{{ $driftHas('quantity') }} ? 'background: color-mix(in srgb, var(--warn) 13%, transparent); border-radius: 4px' : ''"><span class="{{ $kvLabel }}" :class="{{ $driftHas('quantity') }} ? '!text-warn' : ''">Quantity</span><span class="font-mono tabular-nums {{ $kvValue }} inline-flex items-center gap-1" :class="{{ $driftHas('quantity') }} ? 'text-warn font-bold' : 'text-fg-1'">{{ $d['qty'] }}<template x-if="{{ $driftHas('quantity') }}"><x-feathericon-alert-triangle class="w-3 h-3" stroke-width="2.25"/></template></span></div>
                 <div class="{{ $kvRow }}"><span class="{{ $kvLabel }}">Limit orders</span><span class="font-mono tabular-nums {{ $kvValue }} text-fg-1">{{ $d['total'] }}</span></div>
             </div>
         </div>
@@ -103,11 +106,11 @@
                 <x-feathericon-activity class="w-3 h-3" stroke-width="1.75"/>Performance
             </div>
             <div class="px-3.5 py-2.5">
-                <div class="{{ $kvRow }}" :style="{!! $driftHas('entry_price') !!} ? 'background: color-mix(in srgb, var(--warn) 13%, transparent); border-radius: 4px' : ''"><span class="{{ $kvLabel }}" :class="{!! $driftHas('entry_price') !!} ? '!text-warn' : ''">Opening price</span><span class="font-mono tabular-nums {{ $kvValue }} inline-flex items-center gap-1" :class="{!! $driftHas('entry_price') !!} ? 'text-warn font-bold' : 'text-fg-1'">{{ $d['openPrice'] }}<template x-if="{!! $driftHas('entry_price') !!}"><x-feathericon-alert-triangle class="w-3 h-3" stroke-width="2.25"/></template></span></div>
+                <div class="{{ $kvRow }}" :style="{{ $driftHas('entry_price') }} ? 'background: color-mix(in srgb, var(--warn) 13%, transparent); border-radius: 4px' : ''"><span class="{{ $kvLabel }}" :class="{{ $driftHas('entry_price') }} ? '!text-warn' : ''">Opening price</span><span class="font-mono tabular-nums {{ $kvValue }} inline-flex items-center gap-1" :class="{{ $driftHas('entry_price') }} ? 'text-warn font-bold' : 'text-fg-1'">{{ $d['openPrice'] }}<template x-if="{{ $driftHas('entry_price') }}"><x-feathericon-alert-triangle class="w-3 h-3" stroke-width="2.25"/></template></span></div>
                 <div class="{{ $kvRow }}"><span class="{{ $kvLabel }}">{{ $d['closed'] ? 'Closing price' : 'Mark price' }}</span><span class="font-mono tabular-nums {{ $kvValue }} text-fg-1">{{ $d['markPrice'] }}</span></div>
-                <div class="{{ $kvRow }}"><span class="{{ $kvLabel }}">{{ $d['closed'] ? 'Realized P&L' : 'Net P&L' }}</span><span class="font-mono tabular-nums {{ $kvValue }} {{ $d['pnl'] >= 0 ? 'text-pnlup' : 'text-pnldown' }}">{{ $usdSigned($d['pnl']) }}</span></div>
-                <div class="{{ $kvRow }}"><span class="{{ $kvLabel }}">Profit target</span><span class="font-mono tabular-nums {{ $kvValue }} text-pnlup">+{{ number_format($d['tpPct'], 1) }}%</span></div>
-                <div class="{{ $kvRow }}"><span class="{{ $kvLabel }}">Stop-loss</span><span class="font-mono tabular-nums {{ $kvValue }} text-pnldown">−{{ $d['slPct'] }}%</span></div>
+                <div class="{{ $kvRow }}"><span class="{{ $kvLabel }}">{{ $d['closed'] ? 'Realized P&L' : 'Unrealized P&L' }}</span><span class="font-mono tabular-nums {{ $kvValue }} {{ $d['pnl'] === null ? 'text-fg-mute' : ($d['pnl'] >= 0 ? 'text-pnlup' : 'text-pnldown') }}">{{ $usdSigned($d['pnl']) }}</span></div>
+                <div class="{{ $kvRow }}"><span class="{{ $kvLabel }}">Profit target</span><span class="font-mono tabular-nums {{ $kvValue }} text-pnlup">{{ $d['tpPct'] === null ? '—' : '+'.number_format($d['tpPct'], 3).'%' }}</span></div>
+                <div class="{{ $kvRow }}"><span class="{{ $kvLabel }}">Stop-loss</span><span class="font-mono tabular-nums {{ $kvValue }} text-pnldown">{{ $d['slPct'] === null ? '—' : '−'.$d['slPct'].'%' }}</span></div>
                 <div class="{{ $kvRow }}"><span class="{{ $kvLabel }}">First profit price</span><span class="font-mono tabular-nums {{ $kvValue }} text-fg-1">{{ $d['firstProfit'] }}</span></div>
             </div>
         </div>
@@ -120,7 +123,6 @@
         </div>
         <div class="rounded-control border border-line-soft bg-surface overflow-hidden"
              x-data="{
-                openSync: {},
                 // warn/mute cell style for the EXCHANGE ghost row, per drift field
                 exCell(oid, field) {
                     return ($store.reconcile?.orderDrift?.[oid]?.fields || []).includes(field)
@@ -146,7 +148,7 @@
                     </colgroup>
                     <thead>
                         <tr style="background: var(--fg-1); color: var(--bg-elev-1);">
-                            <th class="{{ $oh }} w-[36px]" aria-label="Sync"></th>
+                            <th class="{{ $oh }} w-[36px] !text-center" aria-label="Sync"></th>
                             <th class="{{ $oh }}">Type</th>
                             <th class="{{ $oh }}">Side</th>
                             <th class="{{ $oh }}">Status</th>
@@ -166,18 +168,18 @@
                             {{-- DB row. Live reconcile (5-min) marks the specific drifting
                                  order via the global store; the row becomes clickable and
                                  expands the EXCHANGE ghost row below it. --}}
-                            <tr @if($oid) @click="({{ $drift }} || openSync[{{ $oid }}]) && (openSync[{{ $oid }}] = !openSync[{{ $oid }}])"
-                                :class="({{ $drift }} || openSync[{{ $oid }}]) ? 'cursor-pointer transition-colors duration-fast ease-out' : ''"
-                                :style="{{ $drift }} ? `background: color-mix(in srgb, var(--warn) ${openSync[{{ $oid }}] ? 11 : 6}%, transparent)` : (openSync[{{ $oid }}] ? 'background: color-mix(in srgb, var(--pnl-up-fg) 7%, transparent)' : '')" @endif>
-                                <td class="{{ $oc }} px-1.5">
+                            <tr class="align-middle" @if($oid) @click="({{ $drift }} || $store.posSync[{{ $oid }}]) && ($store.posSync[{{ $oid }}] = !$store.posSync[{{ $oid }}])"
+                                :class="({{ $drift }} || $store.posSync[{{ $oid }}]) ? 'cursor-pointer transition-colors duration-fast ease-out' : ''"
+                                :style="{{ $drift }} ? `background: color-mix(in srgb, var(--warn) ${$store.posSync[{{ $oid }}] ? 11 : 6}%, transparent)` : ($store.posSync[{{ $oid }}] ? 'background: color-mix(in srgb, var(--pnl-up-fg) 7%, transparent)' : '')" @endif>
+                                <td class="{{ $oc }} px-1.5 !text-center">
                                     @if($oid)
-                                        <template x-if="{{ $drift }} || openSync[{{ $oid }}]">
-                                            <button type="button" @click.stop="openSync[{{ $oid }}] = !openSync[{{ $oid }}]"
+                                        <template x-if="{{ $drift }} || $store.posSync[{{ $oid }}]">
+                                            <button type="button" @click.stop="$store.posSync[{{ $oid }}] = !$store.posSync[{{ $oid }}]"
                                                     :title="{{ $drift }} ? 'Out of sync with the exchange — expand to compare' : 'Back in sync — click to collapse'"
                                                     class="appearance-none cursor-pointer bg-transparent border-0 inline-flex items-center gap-0.5 p-0.5 rounded-[6px] transition-colors duration-fast">
                                                 <template x-if="{{ $drift }}"><span class="text-warn"><x-feathericon-alert-triangle class="w-3.5 h-3.5" stroke-width="1.75"/></span></template>
                                                 <template x-if="!({{ $drift }})"><span class="text-pnlup"><x-feathericon-check class="w-3.5 h-3.5" stroke-width="2"/></span></template>
-                                                <span class="transition-transform duration-[200ms]" :class="({{ $drift }} ? 'text-warn' : 'text-pnlup') + (openSync[{{ $oid }}] ? ' rotate-180' : '')"><x-feathericon-chevron-down class="w-[11px] h-[11px]" stroke-width="2"/></span>
+                                                <span class="transition-transform duration-[200ms]" :class="({{ $drift }} ? 'text-warn' : 'text-pnlup') + ($store.posSync[{{ $oid }}] ? ' rotate-180' : '')"><x-feathericon-chevron-down class="w-[11px] h-[11px]" stroke-width="2"/></span>
                                             </button>
                                         </template>
                                     @endif
@@ -187,7 +189,7 @@
                                 </td>
                                 <td class="{{ $oc }} font-semibold {{ $o['side'] === 'BUY' ? 'text-pnlup' : 'text-pnldown' }}" @if($oid) :style="dbMark({{ $oid }}, 'side')" @endif>{{ $o['side'] }}</td>
                                 <td class="{{ $oc }}">
-                                    <span class="inline-flex items-center gap-[6px] text-[10.5px] font-semibold tracking-[0.04em]" style="color: {{ $stColor }};" @if($oid) :style="dbMark({{ $oid }}, 'status')" @endif>
+                                    <span class="inline-flex items-center gap-[6px] text-[10.5px] font-semibold tracking-[0.04em]" style="color: {{ $stColor }};" @if($oid) :style="`color: {{ $stColor }}; ${dbMark({{ $oid }}, 'status')}`" @endif>
                                         <span class="w-1.5 h-1.5 rounded-chip" style="background: {{ $stColor }};"></span>{{ $o['status'] }}
                                     </span>
                                 </td>
@@ -199,13 +201,13 @@
                             @if($oid)
                                 {{-- EXCHANGE ghost row — slides open when the order drifts and
                                      the user expands it. Values come live from the store. --}}
-                                <tr :aria-hidden="!openSync[{{ $oid }}]">
+                                <tr :aria-hidden="!$store.posSync[{{ $oid }}]">
                                     <td colspan="8" class="p-0 border-0">
-                                        {{-- Stays open on the user's toggle (openSync) — NOT tied to live
+                                        {{-- Stays open on the user's toggle (the posSync store) — NOT tied to live
                                              drift — so a re-check that resyncs the order no longer yanks it
                                              shut. It shows the amber comparison while drifting, then a green
                                              "back in sync" panel once resolved, and the user closes it. --}}
-                                        <div x-show="openSync[{{ $oid }}]" x-collapse.duration.360ms x-cloak>
+                                        <div x-show="$store.posSync[{{ $oid }}]" x-collapse.duration.360ms x-cloak>
                                             <template x-if="{{ $drift }}">
                                             <div style="background: color-mix(in srgb, var(--warn) 6%, transparent);">
                                                 <table class="w-full border-collapse table-fixed">
@@ -213,8 +215,8 @@
                                                         @foreach($oColW as $w)<col style="width: {{ $w }};">@endforeach
                                                     </colgroup>
                                                     <tbody>
-                                                        <tr>
-                                                            <td class="{{ $oc }} px-1.5"><span class="font-mono text-[13px] leading-none" style="color: var(--fg-faint);">↳</span></td>
+                                                        <tr class="align-middle">
+                                                            <td class="{{ $oc }} px-1.5 !text-center"><span class="font-mono text-[13px] leading-none" style="color: var(--fg-faint);">↳</span></td>
                                                             <td class="{{ $oc }}">
                                                                 <span class="inline-flex items-center gap-1 font-mono text-[9px] font-bold tracking-[0.06em] rounded-chip py-[3px] px-2" style="color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent);">
                                                                     <x-feathericon-server class="w-[10px] h-[10px]" stroke-width="1.75"/>EXCHANGE
@@ -260,7 +262,7 @@
                                                         <span>Back in sync with <span class="font-semibold text-fg-1 whitespace-nowrap">{{ $d['exch'] }}</span> — this order now matches the exchange.</span>
                                                     </span>
                                                     <span class="flex-1"></span>
-                                                    <button type="button" @click.stop="openSync[{{ $oid }}] = false"
+                                                    <button type="button" @click.stop="$store.posSync[{{ $oid }}] = false"
                                                             class="appearance-none cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap rounded-control border border-line bg-surface-3 text-fg-1 font-sans text-[11.5px] font-semibold py-[6px] px-3 transition-colors duration-fast ease-out hover:border-line-strong">
                                                         <x-feathericon-x class="w-[13px] h-[13px]" stroke-width="2"/>Close
                                                     </button>

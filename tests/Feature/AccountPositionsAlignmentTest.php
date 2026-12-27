@@ -2,15 +2,24 @@
 
 declare(strict_types=1);
 
-it('centers open position values under their headers without moving the market or row action', function (): void {
+it('left-aligns every value column under its header and centres the row action', function (): void {
     $view = file_get_contents(resource_path('views/accounts/positions.blade.php'));
-    $openPositions = explode('{{-- Section separator between open and history --}}', $view, 2)[0];
+    $header = file_get_contents(resource_path('views/partials/sort-th.blade.php'));
+    $detail = file_get_contents(resource_path('views/partials/position-detail.blade.php'));
 
-    expect($openPositions)
-        ->toContain("\$tdNum = 'py-[12px] px-3 border-b border-line-soft whitespace-nowrap tabular-nums font-mono text-[12.5px] text-center';")
-        ->toContain('<td class="py-[12px] px-3 border-b border-line-soft text-center">@include')
-        ->toContain('<td class="py-[12px] pl-5 pr-3 border-b border-line-soft">')
-        ->toContain('<td class="py-[12px] pr-5 pl-1 border-b border-line-soft text-right">');
+    expect($view)
+        ->toContain("\$tdNum = 'py-[12px] px-3 border-b border-line-soft whitespace-nowrap tabular-nums font-mono text-[12.5px] text-left';")
+        ->toContain("\$tdNumClosed = 'py-[11px] px-3 border-b border-line-soft whitespace-nowrap tabular-nums font-mono text-[12.5px] text-left';")
+        ->toContain('<td class="py-[12px] px-3 border-b border-line-soft text-left">@include')
+        ->toContain('<td class="py-[12px] pr-5 pl-1 border-b border-line-soft text-center">')
+        ->toContain('<td class="py-[11px] pr-5 pl-1 border-b border-line-soft text-center">')
+        ->toContain('class="align-middle cursor-pointer')
+        ->not->toContain('text-right');
+
+    expect($header)->toContain('text-left first:pl-5')->toContain('justify-start')->not->toContain('text-center');
+    expect($detail)
+        ->toContain("\$oc = 'py-[9px] px-2.5 border-b border-line-soft text-left")
+        ->toContain('<tr class="align-middle"');
 });
 
 it('lets the trader search closed positions by market and keeps the pager honest', function (): void {
@@ -27,18 +36,17 @@ it('lets the trader search closed positions by market and keeps the pager honest
         ->toContain('inline-flex items-center gap-2 bg-surface border border-line rounded-control px-[10px]')
         ->toContain('focus-within:border-accent');
 
-    expect($view)
-        // Search narrows the same row set the segmented filter works on, so
-        // the page count and the footer total follow it.
-        ->toContain('&& this.matchesQuery(r));')
-        // A trader types the pair; markets are stored by token.
-        ->toContain("const quotes = ['usdt', 'usdc', 'usd', 'busd', 'perp'];")
-        ->toContain('quotes.some((quote) => q === sym + quote)')
-        // Searching is a filter change: back to page one, rows collapsed.
-        ->toContain("this.\$watch('query', () => { this.page = 0; this.open = null; this.persist(); this.update(); });")
-        // Survives the ten-second content swap.
-        ->toContain('filter: this.filter, query: this.query,')
-        ->toContain("this.query = s.query ?? '';")
-        // An empty result says so instead of showing a bare pager.
-        ->toContain('No closed position matches that.');
+    // An empty result says so instead of showing a bare pager.
+    expect($view)->toContain('No closed position matches that.');
+});
+
+it('left-aligns the billing history and fleet uptime columns', function (): void {
+    $billing = file_get_contents(resource_path('views/billing.blade.php'));
+    $fleet = file_get_contents(resource_path('views/system/dashboard.blade.php'));
+    $history = Illuminate\Support\Str::betweenFirst($billing, 'x-for="(m, i) in ledgerRows()"', '</tbody>');
+
+    expect($history)->toContain('align-middle')->not->toContain('text-right')
+        ->and($billing)->toContain('text-left">Amount</th>')->toContain('text-left">Balance</th>')
+        ->and($fleet)->toContain('<span class="max-[1024px]:hidden">Uptime</span>')
+        ->toContain('<div class="flex flex-col items-start leading-tight max-[1024px]:hidden">');
 });

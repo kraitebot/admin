@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace App\Http\Controllers\System;
 
 use App\Http\Controllers\Controller;
-use BrunoCFalcao\AiBridge\Chat\ChatManager;
+use App\Support\ShortAge;
+use App\Http\Requests\System\StepClassRequest;
+use App\Services\Ai\AdminChat;
+use App\Services\SecretRedaction;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -78,7 +81,7 @@ PROMPT;
         return view('system.engine', [
             'engine' => [
                 'gauges' => $this->rescued(fn () => $this->gauges(), $this->emptyGauges()),
-                'failures' => $this->rescued(fn () => $this->failureGroups(), []),
+                'failures' => $this->rescued(fn () => $this->failureGroups(), null),
             ],
         ]);
     }
@@ -90,10 +93,11 @@ PROMPT;
         ]);
     }
 
+    /** `failures` is null when the step tables could not be read. */
     public function failures(): JsonResponse
     {
         return response()->json([
-            'failures' => $this->rescued(fn () => $this->failureGroups(), []),
+            'failures' => $this->rescued(fn () => $this->failureGroups(), null),
         ]);
     }
 
@@ -102,11 +106,9 @@ PROMPT;
      * step class. The verdict sticks to that step row for later re-reading;
      * it does NOT mark the failure analysed — that's the operator's call.
      */
-    public function troubleshoot(Request $request, ChatManager $chat): JsonResponse
+    public function troubleshoot(StepClassRequest $request, AdminChat $chat): JsonResponse
     {
-        $validated = $request->validate([
-            'class' => ['required', 'string', 'max:255'],
-        ]);
+        $validated = $request->validated();
 
         $occurrence = $this->newestOccurrence($validated['class']);
 
@@ -118,7 +120,7 @@ PROMPT;
     }
 
     /** @param object{table: string, row: FailedStepRow} $occurrence */
-    private function triageOccurrence(object $occurrence, ChatManager $chat): JsonResponse
+    private function triageOccurrence(object $occurrence, AdminChat $chat): JsonResponse
     {
         try {
             $verdict = $chat->send(
@@ -130,6 +132,8 @@ PROMPT;
                 ->where('id', $occurrence->row->id)
                 ->update(['exception_verdict' => $verdict]);
 
+            Cache::forget('system.engine.failures');
+
             return response()->json([
                 'ok' => true,
                 'verdict' => $verdict,
@@ -138,7 +142,7 @@ PROMPT;
         } catch (Throwable $e) {
             Log::error('[Engine triage] '.$e->getMessage(), ['exception' => $e::class]);
 
-            return response()->json(['ok' => false, 'error' => $e->getMessage()], 500);
+            return response()->json(['ok' => false, 'error' => 'The AI triage failed. The details are in the application log.'], 500);
         }
     }
 
@@ -169,11 +173,9 @@ PROMPT;
      * class means same root cause, so the operator analyses the newest and
      * clears the group. Sweeps live + archive tables of both fleets.
      */
-    public function resolve(Request $request): JsonResponse
+    public function resolve(StepClassRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'class' => ['required', 'string', 'max:255'],
-        ]);
+        $validated = $request->validated();
 
         $resolved = 0;
         foreach ($this->stepTables() as $table) {
@@ -315,47 +317,84 @@ PROMPT;
      * and operator-resolved occurrences excluded. Each row carries its
      * newest occurrence's error snippet + persisted verdict (if any).
      *
-     * @return array<int, array<string, mixed>>
+     * Null when there is no step table to read: unknown, not "no failures".
+     *
+     * @return array<int, array<string, mixed>>|null
      */
-    private function failureGroups(): array
+    private function failureGroups(): ?array
     {
-        return Cache::remember('system.engine.failures', 15, function (): array {
-            $union = $this->failedStepUnion();
-
-            if ($union === null) {
-                return [];
+        return Cache::remember('system.engine.failures', 15, function (): ?array {
+            if ($this->stepTables() === []) {
+                return null;
             }
 
-            // Age computed at the DB level — ingestion writes created_at in
-            // its own timezone; a PHP-side diff drifts by the offset.
-            $groups = DB::query()->fromSub($union, 'failures')
-                ->selectRaw('class, COUNT(*) as occurrences, MAX(created_at) as latest_at, GREATEST(TIMESTAMPDIFF(SECOND, MAX(created_at), NOW()), 0) as age_seconds')
-                ->groupBy('class')
-                ->orderByDesc('latest_at')
-                ->limit(100)
-                ->get();
+            $now = $this->databaseNow();
 
-            return $groups->map(fn ($group): array => $this->failureGroupRow($group))->values()->all();
+            return $this->newestPerClass($now)
+                ->map(fn ($group): array => $this->failureGroupRow($group, $now))
+                ->values()
+                ->all();
         });
     }
 
-    private function failedStepUnion(): ?Builder
+    /**
+     * One row per failing class in a single query: its newest occurrence
+     * across every step table (same tie-break as newestOccurrence()) and how
+     * often it failed. Newest classes first.
+     *
+     * @return Collection<int, \stdClass>
+     */
+    private function newestPerClass(CarbonImmutable $now): Collection
+    {
+        $ranked = DB::query()->fromSub($this->failedStepUnion($now), 'failures')->selectRaw(
+            'class, created_at as latest_at, error_message, exception_verdict, '
+            .'COUNT(*) OVER (PARTITION BY class) as occurrences, '
+            .'ROW_NUMBER() OVER (PARTITION BY class ORDER BY created_at DESC, table_rank, id DESC) as position'
+        );
+
+        return DB::query()->fromSub($ranked, 'ranked')
+            ->where('position', 1)
+            ->orderByDesc('latest_at')
+            ->limit(100)
+            ->get();
+    }
+
+    /**
+     * The database's own clock: ingestion writes created_at in that timezone,
+     * so ages and the two-week window must not be measured from PHP's.
+     */
+    private function databaseNow(): CarbonImmutable
+    {
+        return CarbonImmutable::parse((string) DB::scalar('select CURRENT_TIMESTAMP'), 'UTC');
+    }
+
+    /**
+     * The failures the triage surface is about: unresolved, not rescued by
+     * their workflow, and no older than two weeks.
+     */
+    private function unresolvedFailures(string $table, CarbonImmutable $now): Builder
+    {
+        return DB::table("{$table} as s")
+            ->where('s.state', self::FAILED)
+            ->where('s.exception_analysed', 0)
+            ->whereNotNull('s.class')
+            ->where('s.created_at', '>=', $now->subDays(14)->toDateTimeString())
+            ->whereNotExists(function ($query) use ($table): void {
+                $query->select(DB::raw(1))
+                    ->from("{$table} as r")
+                    ->whereColumn('r.workflow_id', 's.workflow_id')
+                    ->where('r.type', 'resolve-exception')
+                    ->where('r.state', self::RESOLVER_COMPLETED);
+            });
+    }
+
+    private function failedStepUnion(CarbonImmutable $now): Builder
     {
         $union = null;
-        foreach ($this->stepTables() as $table) {
-            $query = DB::table("{$table} as s")
-                ->selectRaw('s.class, s.created_at, s.id, ? as source_table', [$table])
-                ->where('s.state', self::FAILED)
-                ->where('s.exception_analysed', 0)
-                ->whereNotNull('s.class')
-                ->whereRaw('s.created_at >= DATE_SUB(NOW(), INTERVAL 14 DAY)')
-                ->whereNotExists(function ($query) use ($table): void {
-                    $query->select(DB::raw(1))
-                        ->from("{$table} as r")
-                        ->whereColumn('r.workflow_id', 's.workflow_id')
-                        ->where('r.type', 'resolve-exception')
-                        ->where('r.state', self::RESOLVER_COMPLETED);
-                });
+        foreach ($this->stepTables() as $rank => $table) {
+            $query = $this->unresolvedFailures($table, $now)
+                ->select('s.class', 's.created_at', 's.id', 's.error_message', 's.exception_verdict')
+                ->selectRaw((int) $rank.' as table_rank');
 
             $union = $union === null ? $query : $union->unionAll($query);
         }
@@ -364,40 +403,40 @@ PROMPT;
     }
 
     /** @return array<string, mixed> */
-    private function failureGroupRow(\stdClass $group): array
+    private function failureGroupRow(\stdClass $group, CarbonImmutable $now): array
     {
-        $newest = $this->newestOccurrence((string) $group->class);
+        $latestAt = CarbonImmutable::parse((string) $group->latest_at, 'UTC');
 
         return [
             'class' => $group->class,
             'short_name' => class_basename((string) $group->class),
             'occurrences' => (int) $group->occurrences,
             'latest_at' => $group->latest_at,
-            'age' => $this->shortAge((int) $group->age_seconds),
-            'error_snippet' => $newest ? mb_substr((string) ($newest->row->error_message ?? ''), 0, 220) : null,
-            'verdict' => $newest?->row->exception_verdict,
+            'age' => ShortAge::format(max(0, $now->getTimestamp() - $latestAt->getTimestamp())),
+            'error_snippet' => mb_substr((string) ($group->error_message ?? ''), 0, 220),
+            'verdict' => $group->exception_verdict,
         ];
     }
 
     /**
      * The newest unresolved failed occurrence of a class across every step
-     * table — the row triage analyses, and the row verdicts stick to.
+     * table — the row triage analyses, and the row verdicts stick to. It
+     * follows the same rules as the list.
      *
      * @return object{table: string, row: FailedStepRow}|null
      */
-    private function newestOccurrence(string $class): ?object
+    private function newestOccurrence(string $class, ?CarbonImmutable $now = null): ?object
     {
+        $now ??= $this->databaseNow();
         $newest = null;
 
         foreach ($this->stepTables() as $table) {
             /** @var FailedStepRow|null $row */
-            $row = DB::table($table)
-                ->where('class', $class)
-                ->where('state', self::FAILED)
-                ->where('exception_analysed', 0)
-                ->orderByDesc('created_at')
-                ->orderByDesc('id')
-                ->first();
+            $row = $this->unresolvedFailures($table, $now)
+                ->where('s.class', $class)
+                ->orderByDesc('s.created_at')
+                ->orderByDesc('s.id')
+                ->first(['s.*']);
 
             if ($row !== null && ($newest === null || $row->created_at > $newest->row->created_at)) {
                 $newest = (object) ['table' => $table, 'row' => $row];
@@ -415,9 +454,9 @@ PROMPT;
     {
         $context = [
             'step_class' => $step->class,
-            'error_message' => mb_substr((string) ($step->error_message ?? ''), 0, 1500),
-            'stack_trace_head' => mb_substr((string) ($step->error_stack_trace ?? ''), 0, 2500),
-            'arguments' => mb_substr((string) ($step->arguments ?? ''), 0, 800),
+            'error_message' => mb_substr(SecretRedaction::text((string) ($step->error_message ?? '')), 0, 1500),
+            'stack_trace_head' => mb_substr(SecretRedaction::text((string) ($step->error_stack_trace ?? '')), 0, 2500),
+            'arguments' => mb_substr(SecretRedaction::text((string) ($step->arguments ?? '')), 0, 800),
             'canonical' => $step->canonical,
             'queue' => $step->queue,
             'hostname' => $step->hostname,
@@ -475,15 +514,5 @@ PROMPT;
             ],
             'fleets' => [],
         ];
-    }
-
-    private function shortAge(int $seconds): string
-    {
-        return match (true) {
-            $seconds < 60 => $seconds.'s',
-            $seconds < 3600 => intdiv($seconds, 60).'m',
-            $seconds < 86400 => intdiv($seconds, 3600).'h',
-            default => intdiv($seconds, 86400).'d',
-        };
     }
 }

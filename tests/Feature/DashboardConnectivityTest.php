@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-use App\Http\Controllers\DashboardController;
+use App\Services\Dashboard\DashboardPayload;
 use App\Models\User;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Tests\Support\CoreSchema;
 
 /**
  * The trader dashboard's Server connectivity card lists the apiable fleet in
@@ -15,15 +15,7 @@ use Illuminate\Support\Facades\Schema;
  * roster shaping: only API-calling, whitelist-needing hosts appear.
  */
 beforeEach(function (): void {
-    Schema::create('servers', function (Blueprint $table): void {
-        $table->id();
-        $table->string('hostname');
-        $table->string('ip_address')->nullable();
-        $table->boolean('is_apiable')->default(false);
-        $table->boolean('needs_whitelisting')->default(false);
-        $table->string('type')->nullable();
-        $table->string('own_queue_name')->nullable();
-    });
+    CoreSchema::create('servers');
 });
 
 afterEach(function (): void {
@@ -32,9 +24,9 @@ afterEach(function (): void {
 
 function buildConnectivityServers(): array
 {
-    $method = new ReflectionMethod(DashboardController::class, 'connectivityServers');
+    $method = new ReflectionMethod(DashboardPayload::class, 'connectivityServers');
 
-    return $method->invoke(new DashboardController);
+    return $method->invoke(app(DashboardPayload::class));
 }
 
 it('lists only apiable whitelist-needing servers for the connectivity card', function (): void {
@@ -60,12 +52,7 @@ it('degrades to an empty roster when the servers table is unavailable', function
 });
 
 it('gates the connectivity start endpoint to the account owner', function (): void {
-    Schema::create('accounts', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('user_id');
-        $table->softDeletes();
-        $table->timestamps();
-    });
+    CoreSchema::create('accounts');
 
     $owner = User::factory()->create(['email' => 'conn-owner@kraite.test']);
     $intruder = User::factory()->create(['email' => 'conn-intruder@kraite.test', 'is_admin' => false]);

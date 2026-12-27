@@ -1,12 +1,9 @@
 <?php
 
-use App\Http\Controllers\BscsController;
 use App\Http\Controllers\System\BacktrackingController;
-use App\Http\Controllers\System\CommandsController;
 use App\Http\Controllers\System\DashboardController as SystemDashboardController;
 use App\Http\Controllers\System\EngineController;
 use App\Http\Controllers\System\InfraController;
-use App\Http\Controllers\System\LifecycleController;
 use App\Http\Controllers\System\PositionsController as SystemPositionsController;
 use App\Http\Controllers\System\SettingsController;
 use App\Http\Controllers\System\SqlQueryController;
@@ -34,8 +31,8 @@ Route::domain(config('domains.admin'))->middleware(['auth', 'admin'])->prefix('s
 
     // Sysadmin rail surfaces whose pages aren't built yet. Honest
     // placeholders keep the design's nav fully navigable; each gets its
-    // real page in a later phase. (Dispatch → system.steps and SQL →
-    // system.sql-query already have real pages below.)
+    // real page in a later phase. (SQL → system.sql-query already has a
+    // real page below.)
     // Positions — fleet-wide per-account position picture. Collapsed
     // account rows poll globally; each expanded account fetches its own
     // longs/shorts on demand (sync scoped to what's visible).
@@ -49,52 +46,24 @@ Route::domain(config('domains.admin'))->middleware(['auth', 'admin'])->prefix('s
     Route::get('/engine/data', [EngineController::class, 'data'])->name('system.engine.data');
     Route::get('/engine/failures', [EngineController::class, 'failures'])->name('system.engine.failures');
     Route::post('/engine/failures/troubleshoot', [EngineController::class, 'troubleshoot'])
-        ->middleware('throttle:10,1')
+        ->middleware('throttle:10,1,engine-failures-troubleshoot')
         ->name('system.engine.troubleshoot');
     Route::post('/engine/failures/resolve', [EngineController::class, 'resolve'])->name('system.engine.resolve');
     Route::post('/engine/failures/resolve-all', [EngineController::class, 'resolveAll'])->name('system.engine.resolve-all');
     Route::get('/infra', [InfraController::class, 'index'])->name('system.infra');
-    Route::view('/revenue', 'system.revenue')->name('system.revenue');
+    Route::get('/infra/data', [InfraController::class, 'data'])->name('system.infra.data');
     Route::get('/settings', [SettingsController::class, 'index'])->name('system.settings');
     Route::patch('/settings', [SettingsController::class, 'update'])->name('system.settings.update');
 
-    // BSCS operator controls — manual override is sysadmin-only per spec.
-    Route::post('/bscs/override/engage', [BscsController::class, 'engageOverride'])->name('system.bscs.override.engage');
-    Route::post('/bscs/override/clear', [BscsController::class, 'clearOverride'])->name('system.bscs.override.clear');
-
     Route::get('/sql-query', [SqlQueryController::class, 'index'])->name('system.sql-query');
     Route::post('/sql-query', [SqlQueryController::class, 'execute'])->name('system.sql-query.execute');
-    Route::get('/sql-query/tables', [SqlQueryController::class, 'tables'])->name('system.sql-query.tables');
 
-    // Commands
-    Route::get('/commands', [CommandsController::class, 'index'])->name('system.commands');
-    Route::get('/commands/details', [CommandsController::class, 'details'])->name('system.commands.details');
-    Route::post('/commands/execute', [CommandsController::class, 'execute'])->middleware('throttle:10,1')->name('system.commands.execute');
-
-    // Steps — two prefix-isolated dispatcher fleets share one
-    // controller. `default` = `steps_*` tables (calculation churn);
-    // `trading` = `trading_steps_*` (trade-critical workflow).
-    // Cooling-down endpoint returns BOTH fleets' MaintenanceMode
-    // pause state in one payload; toggle is per-fleet (independent,
-    // no mutex). The cooling-down route is declared BEFORE the
-    // catch-all `{prefix}` so the `whereIn` constraint is enough
-    // to keep them disjoint.
-    Route::get('/steps/cooling-down', [StepDispatcherController::class, 'coolingDown'])->name('system.steps.cooling-down');
-    Route::post('/steps/{prefix}/toggle-cooling-down', [StepDispatcherController::class, 'toggleCoolingDown'])
-        ->whereIn('prefix', ['default', 'trading'])
-        ->name('system.steps.toggle-cooling-down');
-    Route::get('/steps/{prefix}', [StepDispatcherController::class, 'index'])
-        ->whereIn('prefix', ['default', 'trading'])
-        ->name('system.steps');
+    // Per-fleet step pivots for the Engine page. `default` = `steps_*`
+    // tables (calculation churn); `trading` = `trading_steps_*`
+    // (trade-critical workflow).
     Route::get('/steps/{prefix}/data', [StepDispatcherController::class, 'data'])
         ->whereIn('prefix', ['default', 'trading'])
         ->name('system.steps.data');
-    Route::get('/steps/{prefix}/blocks', [StepDispatcherController::class, 'blocks'])
-        ->whereIn('prefix', ['default', 'trading'])
-        ->name('system.steps.blocks');
-    Route::get('/steps/{prefix}/block-steps', [StepDispatcherController::class, 'blockSteps'])
-        ->whereIn('prefix', ['default', 'trading'])
-        ->name('system.steps.block-steps');
 
     // Backtesting — historical-candle ladder backtester.
     Route::get('/backtesting', [BacktrackingController::class, 'index'])->name('system.backtesting');
@@ -106,24 +75,8 @@ Route::domain(config('domains.admin'))->middleware(['auth', 'admin'])->prefix('s
     Route::post('/backtesting/suggest-adjustment', [BacktrackingController::class, 'suggestAdjustment'])->name('system.backtesting.suggest-adjustment');
     Route::post('/backtesting/toggle-approval', [BacktrackingController::class, 'toggleApproval'])->name('system.backtesting.toggle-approval');
     Route::post('/backtesting/ai-insights', [BacktrackingController::class, 'aiInsights'])
-        ->middleware('throttle:10,1')
+        ->middleware('throttle:10,1,backtesting-ai-insights')
         ->name('system.backtesting.ai-insights');
-
-    // Lifecycle — manual position-lifecycle configurator. Each
-    // scenario is an Excel-style spreadsheet where columns are
-    // T-frames and rows are token positions; the operator drives
-    // the cascade event by event and the JS engine recomputes
-    // WAP / TP / SL / PnL on every edit.
-    Route::get('/lifecycle', [LifecycleController::class, 'index'])->name('system.lifecycle');
-    Route::get('/lifecycle/create', [LifecycleController::class, 'create'])->name('system.lifecycle.create');
-    Route::post('/lifecycle', [LifecycleController::class, 'store'])->name('system.lifecycle.store');
-    Route::get('/lifecycle/{scenario}', [LifecycleController::class, 'show'])->name('system.lifecycle.show');
-    Route::get('/lifecycle/{scenario}/data', [LifecycleController::class, 'data'])->name('system.lifecycle.data');
-    Route::post('/lifecycle/{scenario}/frames', [LifecycleController::class, 'addFrame'])->name('system.lifecycle.frame.add');
-    Route::delete('/lifecycle/{scenario}/frames/{frame}', [LifecycleController::class, 'deleteFrame'])->name('system.lifecycle.frame.delete');
-    Route::put('/lifecycle/{scenario}/frames/{frame}/events', [LifecycleController::class, 'saveFrameEvents'])->name('system.lifecycle.frame.events');
-    Route::post('/lifecycle/{scenario}/branch', [LifecycleController::class, 'branch'])->name('system.lifecycle.branch');
-    Route::delete('/lifecycle/{scenario}', [LifecycleController::class, 'destroy'])->name('system.lifecycle.destroy');
 
     // UI Components showcase — dev-only surface, never reachable in prod.
     if (! app()->isProduction()) {

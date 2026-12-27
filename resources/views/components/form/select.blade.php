@@ -6,7 +6,9 @@
      (scalar list or value => label map),
      dir ('long'|'short'|null — tints the value), prefix (string shown before
      the value), loadingExpr / emptyExpr (Alpine bool expressions for the
-     quotes-style loading/empty states), emptyMsg, disabledExpr. --}}
+     quotes-style loading/empty states), emptyMsg, disabledExpr, optionsExpr
+     (Alpine expression returning a list of values, for choices that arrive
+     after the page; replaces options and needs model mode). --}}
 @props([
     'model' => null,
     'name' => null,
@@ -19,6 +21,7 @@
     'emptyExpr' => 'false',
     'emptyMsg' => 'No assets on exchange',
     'disabledExpr' => 'false',
+    'optionsExpr' => null,
 ])
 @php
     $valueColor = $dir === 'long' ? 'var(--pnl-up-fg)' : ($dir === 'short' ? 'var(--pnl-down-fg)' : 'var(--fg-1)');
@@ -32,15 +35,30 @@
     $selection = $formMode ? 'selected' : $model;
 @endphp
 <div class="relative"
-     x-data="{ open: false, labels: @js($normalizedOptions){{ $formMode ? ', selected: '.Illuminate\Support\Js::from((string) $value) : '' }} }"
+     x-data="{
+         open: false,
+         labels: @js($normalizedOptions){{ $formMode ? ', selected: '.Illuminate\Support\Js::from((string) $value) : '' }},
+         move(step) {
+             const options = [...this.$refs.list.querySelectorAll('[role=option]')];
+             const at = options.indexOf(document.activeElement);
+             const selected = options.findIndex((option) => option.getAttribute('aria-selected') === 'true');
+             const next = at < 0 ? Math.max(selected, 0) : (at + step + options.length) % options.length;
+             this.open = true;
+             this.$nextTick(() => options[next]?.focus());
+         },
+     }"
      @click.outside="open = false"
-     @keydown.escape.window="open = false">
+     @keydown.escape.window="open = false"
+     @keydown.escape="if (open) $refs.trigger.focus()">
     @if($formMode)
         <input type="hidden" name="{{ $name }}" :value="{{ $selection }}">
     @endif
     <button type="button"
             @if($id) id="{{ $id }}" @endif
+            x-ref="trigger"
             aria-haspopup="listbox"
+            @keydown.down.prevent="move(1)"
+            @keydown.up.prevent="move(-1)"
             :aria-expanded="open"
             :disabled="{{ $disabledExpr }} || {{ $loadingExpr }} || {{ $emptyExpr }}"
             @click="open = !open"
@@ -62,11 +80,29 @@
     </button>
     <div x-show="open" x-cloak
          role="listbox"
+         x-ref="list"
+         @keydown.down.prevent="move(1)"
+         @keydown.up.prevent="move(-1)"
          class="absolute top-[calc(100%+5px)] left-0 right-0 z-[60] bg-surface border border-line rounded-control shadow-2 p-[5px] flex flex-col gap-px animate-dd-in max-h-[260px] overflow-y-auto">
+        @if($optionsExpr)
+            <template x-for="option in {{ $optionsExpr }}" :key="option">
+                <button type="button"
+                        role="option"
+                        @click="{{ $selection }} = option; open = false; $refs.trigger.focus()"
+                        :aria-selected="{{ $selection }} === option"
+                        :class="{{ $selection }} === option ? 'bg-hover' : ''"
+                        class="appearance-none cursor-pointer text-left flex items-center justify-between gap-3 bg-transparent border-0 rounded-[7px] py-2 px-2.5 transition-colors duration-fast ease-out hover:bg-hover">
+                    <span class="font-mono text-[13px] font-semibold tabular-nums"
+                          :class="{{ $selection }} === option ? 'text-fg-1' : 'text-fg-2'"
+                          x-text="@js($prefix) + option"></span>
+                    <span x-show="{{ $selection }} === option" class="text-accent"><x-feathericon-check class="w-[15px] h-[15px]" stroke-width="2"/></span>
+                </button>
+            </template>
+        @else
         @foreach($normalizedOptions as $optionValue => $optionLabel)
             <button type="button"
                     role="option"
-                    @click="{{ $selection }} = @js((string) $optionValue); open = false"
+                    @click="{{ $selection }} = @js((string) $optionValue); open = false; $refs.trigger.focus()"
                     :aria-selected="{{ $selection }} === @js((string) $optionValue)"
                     :class="{{ $selection }} === @js((string) $optionValue) ? 'bg-hover' : ''"
                     class="appearance-none cursor-pointer text-left flex items-center justify-between gap-3 bg-transparent border-0 rounded-[7px] py-2 px-2.5 transition-colors duration-fast ease-out hover:bg-hover">
@@ -75,5 +111,6 @@
                 <span x-show="{{ $selection }} === @js((string) $optionValue)" class="text-accent"><x-feathericon-check class="w-[15px] h-[15px]" stroke-width="2"/></span>
             </button>
         @endforeach
+        @endif
     </div>
 </div>

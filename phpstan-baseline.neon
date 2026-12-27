@@ -1021,30 +1021,6 @@ parameters:
 			path: app/Http/Controllers/System/BacktrackingController.php
 
 		-
-			message: '#^Method App\\Http\\Controllers\\System\\CommandsController\:\:getCommandList\(\) return type has no value type specified in iterable type array\.$#'
-			identifier: missingType.iterableValue
-			count: 1
-			path: app/Http/Controllers/System/CommandsController.php
-
-		-
-			message: '#^Method App\\Http\\Controllers\\System\\CommandsController\:\:index\(\) has no return type specified\.$#'
-			identifier: missingType.return
-			count: 1
-			path: app/Http/Controllers/System/CommandsController.php
-
-		-
-			message: '#^Offset 3 on array\{non\-falsy\-string, non\-empty\-string, non\-empty\-string, string, non\-empty\-string\} in isset\(\) always exists and is not nullable\.$#'
-			identifier: isset.offset
-			count: 1
-			path: app/Http/Controllers/System/CommandsController.php
-
-		-
-			message: '#^Parameter \#1 \$value of function count expects array\|Countable, list\<string\>\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Http/Controllers/System/CommandsController.php
-
-		-
 			message: '#^Access to an undefined property Kraite\\Core\\Models\\ExchangeSymbol\:\:\$exchange\.$#'
 			identifier: property.notFound
 			count: 1
@@ -1079,84 +1055,6 @@ parameters:
 			identifier: nullsafe.neverNull
 			count: 1
 			path: app/Http/Controllers/System/DashboardController.php
-
-		-
-			message: '#^Access to an undefined property App\\Models\\Lifecycle\\ScenarioFrameEvent\:\:\$event_data\.$#'
-			identifier: property.notFound
-			count: 2
-			path: app/Http/Controllers/System/LifecycleController.php
-
-		-
-			message: '#^Access to an undefined property App\\Models\\Lifecycle\\ScenarioToken\:\:\$frozen_config\.$#'
-			identifier: property.notFound
-			count: 2
-			path: app/Http/Controllers/System/LifecycleController.php
-
-		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Collection\<\(int\|string\), Kraite\\Core\\Models\\ExchangeSymbol\>\|Kraite\\Core\\Models\\ExchangeSymbol\:\:\$id\.$#'
-			identifier: property.notFound
-			count: 1
-			path: app/Http/Controllers/System/LifecycleController.php
-
-		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Collection\<\(int\|string\), Kraite\\Core\\Models\\ExchangeSymbol\>\|Kraite\\Core\\Models\\ExchangeSymbol\:\:\$token\.$#'
-			identifier: property.notFound
-			count: 1
-			path: app/Http/Controllers/System/LifecycleController.php
-
-		-
-			message: '#^Method App\\Http\\Controllers\\System\\LifecycleController\:\:availableAccounts\(\) return type has no value type specified in iterable type array\.$#'
-			identifier: missingType.iterableValue
-			count: 1
-			path: app/Http/Controllers/System/LifecycleController.php
-
-		-
-			message: '#^Method App\\Http\\Controllers\\System\\LifecycleController\:\:availableTokens\(\) return type has no value type specified in iterable type array\.$#'
-			identifier: missingType.iterableValue
-			count: 1
-			path: app/Http/Controllers/System/LifecycleController.php
-
-		-
-			message: '#^Method App\\Http\\Controllers\\System\\LifecycleController\:\:freezeConfig\(\) return type has no value type specified in iterable type array\.$#'
-			identifier: missingType.iterableValue
-			count: 1
-			path: app/Http/Controllers/System/LifecycleController.php
-
-		-
-			message: '#^Method App\\Http\\Controllers\\System\\LifecycleController\:\:serialiseScenario\(\) return type has no value type specified in iterable type array\.$#'
-			identifier: missingType.iterableValue
-			count: 1
-			path: app/Http/Controllers/System/LifecycleController.php
-
-		-
-			message: '#^Parameter \#1 \$callback of method Illuminate\\Database\\Eloquent\\Collection\<int,App\\Models\\Lifecycle\\ScenarioToken\>\:\:map\(\) contains unresolvable type\.$#'
-			identifier: argument.unresolvableType
-			count: 1
-			path: app/Http/Controllers/System/LifecycleController.php
-
-		-
-			message: '#^Parameter \#1 \$symbol of method App\\Http\\Controllers\\System\\LifecycleController\:\:freezeConfig\(\) expects Kraite\\Core\\Models\\ExchangeSymbol, Illuminate\\Database\\Eloquent\\Collection\<\(int\|string\), Kraite\\Core\\Models\\ExchangeSymbol\>\|Kraite\\Core\\Models\\ExchangeSymbol given\.$#'
-			identifier: argument.type
-			count: 1
-			path: app/Http/Controllers/System/LifecycleController.php
-
-		-
-			message: '#^Return type of call to method Illuminate\\Database\\Eloquent\\Collection\<int,App\\Models\\Lifecycle\\ScenarioToken\>\:\:map\(\) contains unresolvable type\.$#'
-			identifier: method.unresolvableReturnType
-			count: 1
-			path: app/Http/Controllers/System/LifecycleController.php
-
-		-
-			message: '#^Return type of call to method Illuminate\\Support\\Collection\<int,array\<string, mixed\>\>\:\:all\(\) contains unresolvable type\.$#'
-			identifier: method.unresolvableReturnType
-			count: 1
-			path: app/Http/Controllers/System/LifecycleController.php
-
-		-
-			message: '#^Return type of call to method Illuminate\\Support\\Collection\<int,array\<string, mixed\>\>\:\:values\(\) contains unresolvable type\.$#'
-			identifier: method.unresolvableReturnType
-			count: 1
-			path: app/Http/Controllers/System/LifecycleController.php
 
 		-
 			message: '#^Access to an undefined property Kraite\\Core\\Models\\Position\:\:\$created_at\.$#'
@@ -1205,12 +1103,6 @@ parameters:
 			identifier: arrayValues.list
 			count: 1
 			path: app/Http/Controllers/System/SqlQueryController.php
-
-		-
-			message: '#^Method App\\Http\\Controllers\\System\\StepDispatcherController\:\:index\(\) has no return type specified\.$#'
-			identifier: missingType.return
-			count: 1
-			path: app/Http/Controllers/System/StepDispatcherController.php
 
 		-
 			message: '#^Method App\\Http\\Controllers\\System\\UiComponentsController\:\:index\(\) has no return type specified\.$#'
@@ -1265,24 +1157,6 @@ parameters:
 			identifier: argument.type
 			count: 1
 			path: routes/web.php
-
-		-
-			message: '#^Function phpmdViolations\(\) has parameter \$report with no value type specified in iterable type array\.$#'
-			identifier: missingType.iterableValue
-			count: 1
-			path: scripts/php-quality-gate.php
-
-		-
-			message: '#^Function phpmdViolations\(\) return type has no value type specified in iterable type array\.$#'
-			identifier: missingType.iterableValue
-			count: 1
-			path: scripts/php-quality-gate.php
-
-		-
-			message: '#^Function readQualityJson\(\) return type has no value type specified in iterable type array\.$#'
-			identifier: missingType.iterableValue
-			count: 1
-			path: scripts/php-quality-gate.php
 
 		-
 			message: '#^Parameter \#2 \$string of function explode expects string, string\|false given\.$#'
@@ -1945,12 +1819,6 @@ parameters:
 			path: tests/Feature/SystemSqlQueryTest.php
 
 		-
-			message: '#^Parameter \#1 \$haystack of function substr_count expects string, string\|false given\.$#'
-			identifier: argument.type
-			count: 1
-			path: tests/Feature/SystemStepDispatcherCacheTest.php
-
-		-
 			message: '#^Cannot access property \$utc_offset_minutes on App\\Models\\User\|null\.$#'
 			identifier: property.nonObject
 			count: 2
@@ -2015,12 +1883,6 @@ parameters:
 			identifier: missingType.generics
 			count: 1
 			path: tests/Unit/BacktestDailyAmplitudeTest.php
-
-		-
-			message: '#^Calling toBeTrue\(\) on Expectation\<true\>; assertion is redundant\.$#'
-			identifier: pest.expectation.redundant
-			count: 1
-			path: tests/Unit/ExampleTest.php
 
 		-
 			message: '#^Class Kraite\\Core\\Jobs\\Lifecycles\\Account\\TestServerConnectivityStep not found\.$#'

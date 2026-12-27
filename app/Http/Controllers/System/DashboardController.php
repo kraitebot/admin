@@ -5,16 +5,21 @@ declare(strict_types=1);
 namespace App\Http\Controllers\System;
 
 use App\Http\Controllers\Controller;
+use App\Support\ExchangeMonogram;
+use App\Support\ShortAge;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\View\View;
+use Kraite\Core\Models\Account;
 use Kraite\Core\Models\ExchangeSymbol;
-use Kraite\Core\Models\Kraite;
 use Kraite\Core\Models\MarketRegimeSnapshot;
+use Kraite\Core\Support\Fleet\FleetMetricsCollector;
 use Kraite\Core\Support\Fleet\FleetMetricsRepository;
+use Kraite\Core\Support\MaintenanceMode;
 use Kraite\Core\Support\MarketRegime\Bscs;
 
 final class DashboardController extends Controller
@@ -43,20 +48,22 @@ final class DashboardController extends Controller
      */
     private function overview(): array
     {
-        $fleet = $this->section(fn () => app(FleetMetricsRepository::class)->all(), []);
+        // A section that failed is null, never an empty list: the page must
+        // say "unavailable", not "nothing there".
+        $fleet = $this->section(fn () => app(FleetMetricsRepository::class)->all(), null);
 
         return [
             'kpis' => $this->kpis(),
             'regime' => $this->section(fn () => $this->regime(), $this->emptyRegime()),
-            'deploy' => $this->deploy($fleet),
+            'deploy' => $fleet === null ? null : $this->deploy($fleet),
             'revenue' => $this->section(fn () => $this->revenue(), [
                 'mrr' => null,
                 'topups_today' => null,
-                'topups_count' => 0,
+                'topups_count' => null,
                 'wallet_float' => null,
             ]),
-            'venues' => $this->section(fn () => $this->venues(), []),
-            'incidents' => $this->section(fn () => $this->incidents(), []),
+            'venues' => $this->section(fn () => $this->venues(), null),
+            'incidents' => $this->section(fn () => $this->incidents(), null),
             'fleet' => $fleet,
         ];
     }
@@ -69,8 +76,7 @@ final class DashboardController extends Controller
             'band' => null,
             'is_stale' => true,
             'posture' => 'No signal yet',
-            'override_reason' => null,
-            'override_until' => null,
+            'unavailable' => true,
             'sparkline' => [],
         ];
     }
@@ -94,7 +100,7 @@ final class DashboardController extends Controller
         return [
             'traders' => $this->section(fn () => $this->tradersKpi(), [
                 'count' => null,
-                'signups_24h' => 0,
+                'signups_24h' => null,
                 'delta_pct' => null,
             ]),
             'tradeable' => $this->section(
@@ -103,7 +109,7 @@ final class DashboardController extends Controller
             ),
             'capital' => $this->section(
                 fn () => Cache::remember('system.dashboard.kpi.capital', 60, fn () => $this->capitalKpi()),
-                ['aum' => null, 'delta_pct' => null, 'accounts' => 0],
+                ['aum' => null, 'delta_pct' => null, 'accounts' => null],
             ),
             'throughput' => $this->section(fn () => $this->throughputKpi(), ['fleets' => []]),
             'open_positions' => $this->section(
@@ -125,7 +131,8 @@ final class DashboardController extends Controller
                 ->whereExists(static function ($accounts): void {
                     $accounts->from('accounts')
                         ->whereColumn('accounts.user_id', 'users.id')
-                        ->where('accounts.is_active', true);
+                        ->where('accounts.is_active', true)
+                        ->whereNull('accounts.deleted_at');
                 });
         };
 
@@ -186,11 +193,10 @@ final class DashboardController extends Controller
      */
     private function groupTradeableExchanges(Collection $rows): array
     {
-        $monograms = ['Binance' => 'B', 'Bybit' => 'BY', 'KuCoin' => 'KU', 'BitGet' => 'BG'];
         $exchanges = [];
         foreach ($rows as $row) {
             $name = (string) $row->exchange;
-            $exchanges[$name] ??= ['name' => $name, 'mono' => $monograms[$name] ?? strtoupper(substr($name, 0, 2)), 'longs' => 0, 'shorts' => 0];
+            $exchanges[$name] ??= ['name' => $name, 'mono' => ExchangeMonogram::for($name), 'longs' => 0, 'shorts' => 0];
             if ($row->direction === 'LONG') {
                 $exchanges[$name]['longs'] += (int) $row->total;
             } elseif ($row->direction === 'SHORT') {
@@ -253,9 +259,8 @@ final class DashboardController extends Controller
             // A flat day renders no badge rather than a noisy "+0.0%" —
             // same convention as the traders tile.
             'delta_pct' => $deltaPct === 0.0 ? null : $deltaPct,
-            'accounts' => (int) DB::table('accounts')
+            'accounts' => (int) Account::query()->toBase()
                 ->where('is_active', true)
-                ->whereNull('deleted_at')
                 ->count(),
         ];
     }
@@ -279,7 +284,8 @@ final class DashboardController extends Controller
 
     /**
      * Real BSCS state: score 0-100 into the four core regime bands, plus the
-     * posture each band drives and the manual-override audit fields.
+     * posture each band drives. There is no manual override: an armed
+     * cooldown cannot be bypassed.
      *
      * @return array<string, mixed>
      */
@@ -291,15 +297,12 @@ final class DashboardController extends Controller
         $index = Bscs::current();
         $band = $index->band()?->value;
 
-        $override = $this->bscsOverride();
-
         return [
             'score' => $index->score(),
             'band' => $band,
             'is_stale' => $index->isStale(),
             'posture' => $this->regimePosture($band),
-            'override_reason' => $override['reason'],
-            'override_until' => $override['until'],
+            'unavailable' => false,
             'sparkline' => $this->regimeSparkline(),
         ];
     }
@@ -330,37 +333,6 @@ final class DashboardController extends Controller
             ->reverse()
             ->values()
             ->all();
-    }
-
-    /**
-     * Manual-override audit state for the regime panel. The override columns
-     * are owned by kraitebot/core — admin holds no schema. Until that
-     * migration lands on a given database the columns are absent, so the read
-     * is gated on column existence: missing column yields null rather than
-     * throwing and taking the entire overview feed down with it. The
-     * existence check is cached so the 15s poll doesn't re-hit
-     * information_schema every tick.
-     *
-     * @return array{reason: string|null, until: string|null}
-     */
-    private function bscsOverride(): array
-    {
-        $hasColumn = Cache::remember(
-            'system.dashboard.kraite-has-override-reason',
-            300,
-            static fn (): bool => Schema::hasColumn('kraite', 'bscs_override_reason'),
-        );
-
-        if (! $hasColumn) {
-            return ['reason' => null, 'until' => null];
-        }
-
-        $row = Kraite::query()->first(['bscs_override_reason', 'bscs_override_until']);
-
-        return [
-            'reason' => $row?->bscs_override_reason,
-            'until' => $row?->bscs_override_until?->toIso8601String(),
-        ];
     }
 
     /**
@@ -481,10 +453,9 @@ final class DashboardController extends Controller
         $stats = $this->venueStats();
         $sparks = $this->venueSparks();
         $accounts = $this->venueAccountCounts();
-        $monograms = ['binance' => 'B', 'bybit' => 'BY', 'kucoin' => 'KU', 'bitget' => 'BG'];
 
         return $exchanges->map(
-            fn (\stdClass $exchange): array => $this->formatVenue($exchange, $stats, $sparks, $accounts, $monograms),
+            fn (\stdClass $exchange): array => $this->formatVenue($exchange, $stats, $sparks, $accounts),
         )->values()->all();
     }
 
@@ -523,9 +494,8 @@ final class DashboardController extends Controller
     /** @return Collection<int|string, \stdClass> */
     private function venueAccountCounts(): Collection
     {
-        return DB::table('accounts')
+        return Account::query()->toBase()
             ->where('is_active', true)
-            ->whereNull('deleted_at')
             ->select('api_system_id', DB::raw('COUNT(*) as total'))
             ->groupBy('api_system_id')
             ->get()
@@ -536,10 +506,9 @@ final class DashboardController extends Controller
      * @param  Collection<int|string, \stdClass>  $stats
      * @param  Collection<int|string, Collection<int, \stdClass>>  $sparks
      * @param  Collection<int|string, \stdClass>  $accounts
-     * @param  array<string, string>  $monograms
      * @return array{name: string, mono: string, status: string, latency_ms: int|null, error_pct: float|null, accounts: int, spark: array<int, int>}
      */
-    private function formatVenue(\stdClass $exchange, Collection $stats, Collection $sparks, Collection $accounts, array $monograms): array
+    private function formatVenue(\stdClass $exchange, Collection $stats, Collection $sparks, Collection $accounts): array
     {
         $stat = $stats->get($exchange->id);
         $total = (int) ($stat->total ?? 0);
@@ -553,7 +522,7 @@ final class DashboardController extends Controller
 
         return [
             'name' => $exchange->name,
-            'mono' => $monograms[$exchange->canonical] ?? strtoupper(substr($exchange->name, 0, 2)),
+            'mono' => ExchangeMonogram::for((string) $exchange->canonical, $exchange->name),
             'status' => $this->venueStatus($total, $errorPct),
             'latency_ms' => $stat !== null ? (int) $stat->avg_ms : null,
             'error_pct' => $errorPct,
@@ -574,8 +543,8 @@ final class DashboardController extends Controller
 
     /**
      * Latest occurrence per notification canonical, newest first — the real
-     * platform event feed. Ages are computed at the DB level (ingestion
-     * writes these rows in its own timezone).
+     * platform event feed. Ages are measured against the database clock
+     * (ingestion writes these rows in its own timezone).
      *
      * @return array<int, array<string, mixed>>
      */
@@ -587,25 +556,47 @@ final class DashboardController extends Controller
                 ->groupBy('canonical');
 
             $rows = DB::table('notification_logs')
-                ->whereIn('id', $latestPerCanonical)
-                ->orderByDesc('id')
+                ->leftJoin('notifications', 'notifications.canonical', '=', 'notification_logs.canonical')
+                ->whereIn('notification_logs.id', $latestPerCanonical)
+                ->orderByDesc('notification_logs.id')
                 ->limit(8)
                 ->get([
-                    'canonical',
-                    'channel',
-                    DB::raw('GREATEST(TIMESTAMPDIFF(SECOND, created_at, NOW()), 0) as age_seconds'),
+                    'notification_logs.canonical',
+                    'notification_logs.channel',
+                    'notification_logs.created_at',
+                    'notifications.default_severity',
+                    DB::raw('CURRENT_TIMESTAMP as db_now'),
                 ]);
 
             return $rows->map(fn ($row): array => [
                 'title' => ucfirst(str_replace('_', ' ', (string) $row->canonical)),
                 'channel' => $row->channel,
-                'severity' => $this->incidentSeverity((string) $row->canonical),
-                'age' => $this->shortAge((int) $row->age_seconds),
+                'severity' => $this->incidentSeverity((string) $row->canonical, $row->default_severity),
+                'age' => ShortAge::format($this->secondsBetween($row->created_at, $row->db_now) ?? 0),
             ])->all();
         });
     }
 
-    private function incidentSeverity(string $canonical): string
+    /**
+     * Colour follows the severity stored for the notification type. Recoveries
+     * and completions read green. A type with no stored severity is judged by
+     * its name.
+     */
+    private function incidentSeverity(string $canonical, ?string $storedSeverity): string
+    {
+        if (str_contains($canonical, 'recovered') || str_contains($canonical, 'completed') || str_contains($canonical, 'connected')) {
+            return 'good';
+        }
+
+        return match ($storedSeverity) {
+            'critical' => 'bad',
+            'high', 'medium' => 'warn',
+            'low', 'info' => 'mute',
+            default => $this->incidentSeverityByName($canonical),
+        };
+    }
+
+    private function incidentSeverityByName(string $canonical): string
     {
         return match (true) {
             str_contains($canonical, 'blacklisted'),
@@ -616,21 +607,18 @@ final class DashboardController extends Controller
             str_contains($canonical, 'not_whitelisted'),
             str_contains($canonical, 'reconnect'),
             str_contains($canonical, 'delisting') => 'warn',
-            str_contains($canonical, 'recovered'),
-            str_contains($canonical, 'completed'),
-            str_contains($canonical, 'connected') => 'good',
             default => 'mute',
         };
     }
 
-    private function shortAge(int $seconds): string
+    /** Both stamps come from the database, so no application timezone is involved. */
+    private function secondsBetween(?string $then, string $now): ?int
     {
-        return match (true) {
-            $seconds < 60 => $seconds.'s',
-            $seconds < 3600 => intdiv($seconds, 60).'m',
-            $seconds < 86400 => intdiv($seconds, 3600).'h',
-            default => intdiv($seconds, 86400).'d',
-        };
+        if ($then === null) {
+            return null;
+        }
+
+        return max(0, CarbonImmutable::parse($now)->getTimestamp() - CarbonImmutable::parse($then)->getTimestamp());
     }
 
     /**
@@ -653,146 +641,77 @@ final class DashboardController extends Controller
                 'hdd_total_gb' => null,
             ]),
             'step_dispatcher' => $this->section(fn (): array => $this->stepDispatcherSummary(), [
+                'state' => 'unavailable',
                 'running' => false,
                 'last_tick_age_seconds' => null,
             ]),
-            'slow_queries' => $this->section(fn (): array => $this->slowQueries(), ['last_hour_count' => 0]),
+            'slow_queries' => $this->section(fn (): array => $this->slowQueries(), ['last_hour_count' => null]),
         ]);
     }
 
     /**
-     * Vitals of the host actually serving the console (the web box). Every
-     * probe is defensive: a dev box without `/proc` (macOS) yields null for
-     * that field instead of throwing, so the Infra control-plane panel renders
-     * "—" rather than 500-ing. Real core count drives the load→percent math —
-     * a hardcoded count silently skews every reading the day the box resizes.
+     * Vitals of the host actually serving the console (the web box), read by
+     * the same collector as the fleet heartbeat. A probe that cannot be read
+     * yields null, so the panel shows "—".
      *
      * @return array{hostname: string|null, cpu_percent: float|null, ram_used_mb: int|null, ram_total_mb: int|null, hdd_used_gb: float|null, hdd_total_gb: float|null}
      */
     private function serverMetrics(): array
     {
-        $cpuPercent = $this->cpuPercent();
-        $memory = $this->memoryMetrics();
-        $disk = $this->diskMetrics();
+        $hostname = gethostname() ?: null;
+        $vitals = app(FleetMetricsCollector::class)->collect($hostname ?? 'unknown');
 
         return [
-            'hostname' => gethostname() ?: null,
-            'cpu_percent' => $cpuPercent,
-            'ram_used_mb' => $memory['ram_used_mb'],
-            'ram_total_mb' => $memory['ram_total_mb'],
-            'hdd_used_gb' => $disk['hdd_used_gb'],
-            'hdd_total_gb' => $disk['hdd_total_gb'],
+            'hostname' => $hostname,
+            'cpu_percent' => $vitals['cpu']['percent'],
+            'ram_used_mb' => $vitals['ram']['used_mb'],
+            'ram_total_mb' => $vitals['ram']['total_mb'],
+            'hdd_used_gb' => $vitals['disk']['used_gb'],
+            'hdd_total_gb' => $vitals['disk']['total_gb'],
         ];
-    }
-
-    private function cpuPercent(): ?float
-    {
-        // CPU: 1-minute load average over the real logical-core count.
-        $load = function_exists('sys_getloadavg') ? (sys_getloadavg()[0] ?? null) : null;
-        $cores = $this->cpuCores();
-
-        if ($load === null || $cores === null || $cores <= 0) {
-            return null;
-        }
-
-        return min(round(((float) $load / $cores) * 100, 1), 100);
-    }
-
-    /** @return array{ram_used_mb: int|null, ram_total_mb: int|null} */
-    private function memoryMetrics(): array
-    {
-        // RAM: parse /proc/meminfo (Linux only — used = Total − Available).
-        $ramTotalMb = null;
-        $ramUsedMb = null;
-        $meminfo = @file_get_contents('/proc/meminfo');
-        if (is_string($meminfo)
-            && preg_match('/MemTotal:\s+(\d+)/', $meminfo, $totalMatch) === 1
-        ) {
-            preg_match('/MemAvailable:\s+(\d+)/', $meminfo, $availMatch);
-            $totalKb = (int) $totalMatch[1];
-            $availKb = (int) ($availMatch[1] ?? 0);
-            $ramTotalMb = (int) round($totalKb / 1024);
-            $ramUsedMb = (int) round(max($totalKb - $availKb, 0) / 1024);
-        }
-
-        return [
-            'ram_used_mb' => $ramUsedMb,
-            'ram_total_mb' => $ramTotalMb,
-        ];
-    }
-
-    /** @return array{hdd_used_gb: float|null, hdd_total_gb: float|null} */
-    private function diskMetrics(): array
-    {
-        // HDD: disk space (works cross-platform).
-        $total = @disk_total_space('/');
-        $free = @disk_free_space('/');
-        $hddTotalGb = is_float($total) && $total > 0 ? round($total / 1073741824, 1) : null;
-        $hddUsedGb = ($hddTotalGb !== null && is_float($free))
-            ? round($hddTotalGb - ($free / 1073741824), 1)
-            : null;
-
-        return [
-            'hdd_used_gb' => $hddUsedGb,
-            'hdd_total_gb' => $hddTotalGb,
-        ];
-    }
-
-    /**
-     * Logical CPU count from /proc/cpuinfo; null off Linux (no fallback — a
-     * wrong count would silently skew the percent rather than honestly read "—").
-     */
-    private function cpuCores(): ?int
-    {
-        $raw = @file_get_contents('/proc/cpuinfo');
-
-        if (! is_string($raw)) {
-            return null;
-        }
-
-        $count = preg_match_all('/^processor\s*:/m', $raw);
-
-        return $count > 0 ? $count : null;
     }
 
     /**
      * Dispatcher pulse across BOTH step fleets — calculation
-     * (`steps_dispatcher`) and trading (`trading_steps_dispatcher`).
-     * Running only when EVERY fleet ticked inside the last 2 minutes; a
-     * green pulse with the trading fleet stalled would be the most
-     * expensive kind of false comfort.
+     * (`steps_dispatcher`) and trading (`trading_steps_dispatcher`). Each
+     * fleet is paused (deliberately, by an operator or a deploy), running
+     * (ticked inside the last 2 minutes) or stalled. A stalled fleet wins over
+     * a paused one: a green or amber pulse with a dead fleet would be the most
+     * expensive kind of false comfort. The age is the oldest among the fleets
+     * in the reported state.
      *
-     * Both the running check and the tick age are computed at the DB
-     * level against MySQL's NOW(): ingestion writes last_tick_completed
-     * in its own app timezone, so any PHP- or browser-side diff drifts
-     * by the timezone delta.
+     * Ages are measured against the database clock: ingestion writes
+     * last_tick_completed in its own app timezone, so any PHP- or
+     * browser-side diff drifts by the timezone delta.
      *
-     * @return array{running: bool, last_tick_age_seconds: int|null}
+     * @return array{state: string, running: bool, last_tick_age_seconds: int|null}
      */
     private function stepDispatcherSummary(): array
     {
-        $running = true;
         $ages = [];
 
-        foreach (['steps_dispatcher', 'trading_steps_dispatcher'] as $table) {
-            $running = $running && DB::table($table)
-                ->where('can_dispatch', true)
-                ->whereNotNull('last_tick_completed')
-                ->whereRaw('last_tick_completed >= DATE_SUB(NOW(), INTERVAL 2 MINUTE)')
-                ->exists();
+        foreach (['steps_dispatcher' => '', 'trading_steps_dispatcher' => 'trading'] as $table => $prefix) {
+            $tick = DB::table($table)
+                ->selectRaw('MAX(last_tick_completed) as latest, MAX(CASE WHEN can_dispatch = 1 THEN last_tick_completed END) as dispatchable, CURRENT_TIMESTAMP as db_now')
+                ->firstOrFail();
 
-            $age = DB::table($table)
-                ->selectRaw('GREATEST(TIMESTAMPDIFF(SECOND, MAX(last_tick_completed), NOW()), 0) as age')
-                ->value('age');
+            $dispatchableAge = $this->secondsBetween($tick->dispatchable, $tick->db_now);
 
-            if ($age !== null) {
-                $ages[] = (int) $age;
-            }
+            $state = match (true) {
+                MaintenanceMode::isStepsDispatchPaused($prefix) => 'paused',
+                $dispatchableAge !== null && $dispatchableAge <= 120 => 'running',
+                default => 'stalled',
+            };
+
+            $ages[$state][] = $this->secondsBetween($tick->latest, $tick->db_now);
         }
 
+        $state = isset($ages['stalled']) ? 'stalled' : (isset($ages['paused']) ? 'paused' : 'running');
+
         return [
-            'running' => $running,
-            'last_tick_age_seconds' => $ages === [] ? null : min($ages),
+            'state' => $state,
+            'running' => $state === 'running',
+            'last_tick_age_seconds' => in_array(null, $ages[$state], true) ? null : max($ages[$state]),
         ];
     }
 

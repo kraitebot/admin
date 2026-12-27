@@ -44,6 +44,7 @@ test('email verification status is unchanged when the email address is unchanged
 });
 
 test('a user can delete their account', function (): void {
+    prepareAccountDeletionSchema();
     $user = User::factory()->create();
 
     $response = $this

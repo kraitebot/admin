@@ -39,3 +39,4 @@ Thumbs.db
 
 # Session artifacts from automated diff reviews — never commit
 /code-review/
+/overnight/

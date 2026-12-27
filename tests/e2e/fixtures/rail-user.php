@@ -12,7 +12,7 @@ User::withoutEvents(function (): void {
             'name' => 'Browser Rail',
             'email_verified_at' => now(),
             'password' => 'rail-password',
-            'status' => 'confirmed',
+            'status' => 'active',
             'is_active' => true,
             'can_trade' => false,
             'is_admin' => false,

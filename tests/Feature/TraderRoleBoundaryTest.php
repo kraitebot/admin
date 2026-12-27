@@ -44,9 +44,14 @@ it('keeps trader pages available to traders without requiring an account', funct
 });
 
 it('places every authenticated trader web route behind the trader boundary', function (): void {
-    $missingTraderBoundary = collect(Route::getRoutes())
+    $authenticated = collect(Route::getRoutes())
         ->filter(fn (RoutingRoute $route): bool => $route->getDomain() === config('domains.admin'))
-        ->filter(fn (RoutingRoute $route): bool => in_array('auth', $route->gatherMiddleware(), true))
+        ->filter(fn (RoutingRoute $route): bool => in_array('auth', $route->gatherMiddleware(), true));
+
+    // An empty candidate list would pass while checking nothing.
+    expect($authenticated->map->uri()->all())->toContain('profile');
+
+    $missingTraderBoundary = $authenticated
         ->reject(fn (RoutingRoute $route): bool => in_array('admin', $route->gatherMiddleware(), true))
         ->reject(fn (RoutingRoute $route): bool => in_array('trader', $route->gatherMiddleware(), true))
         ->map(fn (RoutingRoute $route): string => $route->uri())
@@ -57,9 +62,13 @@ it('places every authenticated trader web route behind the trader boundary', fun
 });
 
 it('places every authenticated mobile route behind the trader boundary', function (): void {
-    $missingTraderBoundary = collect(Route::getRoutes())
+    $authenticated = collect(Route::getRoutes())
         ->filter(fn (RoutingRoute $route): bool => $route->getDomain() === config('domains.api'))
-        ->filter(fn (RoutingRoute $route): bool => in_array('auth:sanctum', $route->gatherMiddleware(), true))
+        ->filter(fn (RoutingRoute $route): bool => in_array('auth:sanctum', $route->gatherMiddleware(), true));
+
+    expect($authenticated->map->uri()->all())->toContain('v1/dashboard');
+
+    $missingTraderBoundary = $authenticated
         ->reject(fn (RoutingRoute $route): bool => in_array('trader', $route->gatherMiddleware(), true))
         ->map(fn (RoutingRoute $route): string => $route->uri())
         ->values()

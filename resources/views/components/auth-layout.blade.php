@@ -8,7 +8,8 @@
     <link rel="icon" href="{{ asset('svg/snake-green.svg') }}"/>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
-<body class="min-h-screen bg-black text-ink-9 font-sans" data-session-lifetime="{{ (int) config('session.lifetime') }}">
+{{-- The app shell locks page scrolling; this page has no scroll area of its own. --}}
+<body class="min-h-screen overflow-y-auto bg-black text-ink-9 font-sans" data-session-lifetime="{{ (int) config('session.lifetime') }}">
 <div class="min-h-screen flex flex-col items-center justify-center px-4 py-12">
     <a href="/" class="inline-flex items-center gap-3 mb-8 no-underline">
         <img src="{{ asset('svg/snake-green.svg') }}" alt="Kraite" class="w-9 h-9"/>

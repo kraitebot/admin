@@ -1,8 +1,13 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Providers;
 
+use App\Support\ExchangeCredentials;
+use App\Support\SurfaceDomains;
 use Illuminate\Support\ServiceProvider;
+use Kraite\Core\Models\ModelLog;
 use Laravel\Passkeys\Passkeys;
 
 final class AppServiceProvider extends ServiceProvider
@@ -20,6 +25,8 @@ final class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        SurfaceDomains::ensureConfigured((array) config('domains'), $this->app->isProduction(), $this->app->runningInConsole());
+
+        ModelLog::creating(ExchangeCredentials::redact(...));
     }
 }

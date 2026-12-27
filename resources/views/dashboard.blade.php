@@ -8,366 +8,12 @@
 
 <x-app-layout active="dashboard" :title="'Kraite — Dashboard'">
 
-    <script>
-        window.dashPage = (initial, accounts, initialAccountId, dataUrl, connUrls) => ({
-            d: initial,
-            accounts: accounts,
-            accountId: initialAccountId,
-            loading: false,
-            syncedAt: Date.now(),
-            nowTick: Date.now(),
-            filter: 'ALL',
-            page: 0,
-            acctOpen: false,
-            activeOnly: false,
-            _timers: [],
-
-            cols: 3,
-            _onResize: null,
-            init() {
-                this._timers.push(setInterval(() => { this.nowTick = Date.now(); }, 1000));
-                this._timers.push(setInterval(() => this.refresh(), 10000));
-                this._onResize = () => {
-                    const w = window.innerWidth;
-                    this.cols = w <= 640 ? 1 : w <= 1080 ? 2 : 3;
-                    this.page = Math.min(this.page, this.pageCount() - 1);
-                    this.syncDot();
-                };
-                this._onResize();
-                window.addEventListener('resize', this._onResize);
-                this.hydrateConn();
-            },
-            // wire:navigate swaps the body but JS timers outlive the DOM —
-            // without this, every dashboard visit leaves a zombie 10s poller
-            // fetching /dashboard/data from whatever page comes next.
-            destroy() {
-                this._timers.forEach(clearInterval);
-                this._timers = [];
-                if (this._settleTimer) { clearTimeout(this._settleTimer); this._settleTimer = null; }
-                if (this._connTimer) { clearTimeout(this._connTimer); this._connTimer = null; }
-                if (this._onResize) window.removeEventListener('resize', this._onResize);
-            },
-            // Page size follows the viewport: two grid rows per page on
-            // multi-column layouts (3×2=6, 2×2=4); the single-column mobile
-            // layout stacks six before paging.
-            perPage() { return this.cols === 3 ? 6 : this.cols === 2 ? 4 : 6; },
-
-            // ---- trading day basis suggestion ----
-            // Answered in this tab: hides the dialog immediately, without
-            // waiting for the next poll to drop the hint from the payload.
-            basisHintAnswered: false,
-            async answerBasisHint(accept) {
-                const hint = this.d?.day_basis_hint;
-                if (!hint) return;
-                this.basisHintAnswered = true;
-                try {
-                    await fetch(@js(route('profile.day-basis-hint')), {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Accept': 'application/json',
-                            // No csrf-token meta exists in this layout, and the
-                            // page is server-rendered, so the token travels with it.
-                            'X-CSRF-TOKEN': @js(csrf_token()),
-                        },
-                        body: JSON.stringify({
-                            country_code: hint.country_code,
-                            accept: accept,
-                            utc_offset_minutes: hint.suggested_offset_minutes,
-                        }),
-                    });
-                    // Switching re-slices every figure on the page, so reload
-                    // rather than leave the old day's numbers on screen.
-                    if (accept) window.location.reload();
-                } catch (_) {
-                    // The answer is recorded on the next successful attempt;
-                    // the dialog stays dismissed either way for this tab.
-                }
-            },
-
-            // ---- data ----
-            spinning: false,
-            async refresh() {
-                // Skip while the tab is hidden — no polling/re-render churn in a
-                // backgrounded dashboard (same guard as the positions page).
-                if (this.loading || !this.accountId || document.hidden) return;
-                this.loading = true;
-                this.spinning = true;
-                const started = Date.now();
-                try {
-                    // 8s cap: a single stalled response must never wedge
-                    // `loading` and silently kill every future poll.
-                    const res = await fetch(`${dataUrl}?account_id=${this.accountId}`, {
-                        headers: { 'Accept': 'application/json' },
-                        signal: AbortSignal.timeout(8000),
-                    });
-                    if (res.ok) {
-                        this.d = await res.json();
-                        this.syncedAt = Date.now();
-                        this.page = Math.min(this.page, this.pageCount() - 1);
-                        this.syncDot();
-                    }
-                } catch (_) {
-                    // timeout / network blip — keep the last payload, next tick retries
-                } finally {
-                    this.loading = false;
-                    // Hold the spin for at least 1s — a sub-100ms local fetch
-                    // makes the animation read as a glitch instead of a sync.
-                    setTimeout(() => { this.spinning = false; }, Math.max(0, 1000 - (Date.now() - started)));
-                }
-            },
-            setAccount(id) {
-                this.acctOpen = false;
-                if (id === this.accountId) return;
-                this.accountId = id;
-                this.filter = 'ALL';
-                this.page = 0;
-                this.syncDot();
-                this.refresh();
-                this.hydrateConn();
-            },
-            account() { return this.accounts.find(a => a.id === this.accountId) || null; },
-            syncAgo() {
-                const s = Math.max(0, Math.round((this.nowTick - this.syncedAt) / 1000));
-                return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m`;
-            },
-
-            // ---- formatters ----
-            usd(v) { return v === null || v === undefined ? '—' : '$' + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); },
-            usdSigned(v) {
-                if (v === null || v === undefined) return '—';
-                const n = Number(v);
-                return (n >= 0 ? '+$' : '−$') + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-            },
-            usdLoss(v) {
-                return v === null || v === undefined
-                    ? '—'
-                    : '−$' + Math.abs(Number(v)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-            },
-            pct(v, dp = 2) { return v === null || v === undefined ? null : (Number(v) >= 0 ? '+' : '−') + Math.abs(Number(v)).toFixed(dp) + '%'; },
-            percentage(v, dp = 2) { return v === null || v === undefined ? '—' : Number(v).toFixed(dp) + '%'; },
-
-            // sparkline → svg paths (line + area), 84×28 viewBox
-            spark(series) {
-                if (!series || series.length < 2) return null;
-                const w = 84, h = 28;
-                const min = Math.min(...series), max = Math.max(...series);
-                const rng = (max - min) || 1;
-                const pts = series.map((v, i) => [
-                    (i / (series.length - 1)) * w,
-                    h - 3 - ((v - min) / rng) * (h - 6),
-                ]);
-                const line = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
-                return { line, area: line + ` L${w} ${h} L0 ${h} Z` };
-            },
-
-            // ---- BSCS regime ----
-            bandMeta() {
-                const map = {
-                    calm:     { label: 'CALM',     color: 'var(--bsi-calm)' },
-                    elevated: { label: 'ELEVATED', color: 'var(--bsi-elevated)' },
-                    fragile:  { label: 'FRAGILE',  color: 'var(--bsi-cascade)' },
-                    critical: { label: 'CRITICAL', color: 'var(--bsi-blackswan)' },
-                };
-                return map[this.d?.bscs?.band] || { label: '—', color: 'var(--fg-mute)' };
-            },
-            scoreDisplay() {
-                const s = this.d?.bscs?.score;
-                return s === null || s === undefined ? '—' : (s / 100).toFixed(2);
-            },
-            regimePulse() { return ['fragile', 'critical'].includes(this.d?.bscs?.band); },
-
-            // ---- positions: filter + chunk + carousel ----
-            filtered() {
-                const all = this.d?.positions || [];
-                if (this.filter === 'ALL') return all;
-                return all.filter(p => p.direction === this.filter);
-            },
-            chunks() {
-                const per = this.perPage(), out = [];
-                const list = this.filtered();
-                for (let i = 0; i < list.length; i += per) out.push(list.slice(i, i + per));
-                return out.length ? out : [[]];
-            },
-            pageCount() { return Math.max(1, this.chunks().length); },
-            safePage() { return Math.min(this.page, this.pageCount() - 1); },
-            setFilter(f) { this.filter = f; this.page = 0; this.syncDot(); },
-
-            // Pager-dot thumb — the green "bubble" that stretches across to
-            // the destination dot, then settles on it. Dots render on an
-            // absolute strip (left = i * dotStep) so the thumb's math uses
-            // the same formula and can't drift relative to the dots.
-            dotW: 7,
-            dotStep: 14,
-            dotLeft: 0,
-            dotWidth: 7,
-            _settleTimer: null,
-            syncDot() { this.dotLeft = this.safePage() * this.dotStep; this.dotWidth = this.dotW; },
-            animateDot(next) {
-                if (this._settleTimer) { clearTimeout(this._settleTimer); this._settleTimer = null; }
-                const cur = this.safePage();
-                const lo = Math.min(cur, next);
-                const hi = Math.max(cur, next);
-                if (lo !== hi) {
-                    // Stage 1: stretch — thumb spans from the leftmost dot
-                    // (lo) to the rightmost (hi), inclusive of the dot's width.
-                    this.dotLeft = lo * this.dotStep;
-                    this.dotWidth = (hi - lo) * this.dotStep + this.dotW;
-                }
-                this.page = next;
-                // Stage 2: settle on the target dot after the stretch peaks.
-                this._settleTimer = setTimeout(() => {
-                    this.syncDot();
-                    this._settleTimer = null;
-                }, lo !== hi ? 190 : 0);
-            },
-
-            // Pointer-drag swipe between pages — the track follows the
-            // finger/cursor live, rubber-bands past the ends, and snaps to
-            // the next/previous page when the drag passes 18% of the width.
-            drag: { active: false, startX: 0, base: 0, w: 0, moved: 0, pointerId: null },
-            onDown(e) {
-                if (this.pageCount() <= 1 || e.button === 1 || e.button === 2) return;
-                const v = this.$refs.view, t = this.$refs.track;
-                if (!v || !t) return;
-                const w = v.offsetWidth;
-                this.drag = { active: true, startX: e.clientX, base: -this.safePage() * w, w, moved: 0, pointerId: e.pointerId };
-                t.style.transition = 'none';
-                v.setPointerCapture?.(e.pointerId);
-            },
-            onMove(e) {
-                if (!this.drag.active) return;
-                const dx = e.clientX - this.drag.startX;
-                this.drag.moved = dx;
-                let pos = this.drag.base + dx;
-                const min = -(this.pageCount() - 1) * this.drag.w;
-                if (pos > 0) pos = pos * 0.35;
-                if (pos < min) pos = min + (pos - min) * 0.35;
-                this.$refs.track.style.transform = 'translateX(' + pos + 'px)';
-            },
-            onUp(e) {
-                if (!this.drag.active) return;
-                const moved = this.drag.moved, w = this.drag.w;
-                this.drag.active = false;
-                this.$refs.view?.releasePointerCapture?.(this.drag.pointerId);
-                let next = this.safePage();
-                if (moved < -w * 0.18) next = Math.min(this.pageCount() - 1, this.safePage() + 1);
-                else if (moved > w * 0.18) next = Math.max(0, this.safePage() - 1);
-                this.$refs.track.style.transition = '';
-                this.$refs.track.style.transform = '';
-                this.animateDot(next);
-            },
-            // How long ago the account's most recent position was closed,
-            // in plain words. Recomputed off nowTick so it ages live.
-            lastClosedAgo() {
-                const closedAt = this.d?.last_position_closed_at;
-                if (! closedAt) return null;
-                const seconds = Math.max(0, Math.round((this.nowTick - new Date(closedAt).getTime()) / 1000));
-                if (seconds < 60) return 'moments ago';
-                const plural = (value, unit) => `${value} ${unit}${value === 1 ? '' : 's'} ago`;
-                const minutes = Math.floor(seconds / 60);
-                if (minutes < 60) return plural(minutes, 'minute');
-                const hours = Math.floor(minutes / 60);
-                if (hours < 24) return plural(hours, 'hour');
-                return plural(Math.floor(hours / 24), 'day');
-            },
-            rangeLabel() {
-                const total = this.filtered().length;
-                const closed = this.lastClosedAgo();
-                const closedSuffix = closed ? ` · Last closed ${closed}` : '';
-                if ((this.d?.positions || []).length === 0) return `No positions open right now · engine standing by${closedSuffix}`;
-                if (total === 0) return `no ${this.filter.toLowerCase()} positions on this account${closedSuffix}`;
-                return `${total} active position${total === 1 ? '' : 's'}${closedSuffix}`;
-            },
-            engineEmpty() { return (this.d?.positions || []).length === 0; },
-            dotColor(dir) { return dir === 'up' ? 'var(--pnl-up-fg)' : dir === 'down' ? 'var(--pnl-down-fg)' : 'var(--border-strong)'; },
-
-            // Activity feed, optionally filtered to events whose SOURCE
-            // position is still active. Keyed on position id (server-set
-            // `e.active`), never token — the same symbol can have a closed
-            // position in history we must not surface as active.
-            activityRows() {
-                const all = this.d?.activity || [];
-                return this.activeOnly ? all.filter(e => e.active) : all;
-            },
-
-            // ---- server connectivity (on-demand engine check) ----
-            // Fires the engine's existing connectivity workflow: one test of
-            // THIS account's saved key from every API-calling server, so a
-            // forgotten IP whitelist shows up as a red row naming the IP.
-            // Last result is remembered per account (localStorage block id)
-            // and re-hydrated on page load.
-            conn: { rows: null, block: null, testing: false, checkedAt: null, error: null, startedHere: false },
-            _connTimer: null,
-            connKey() { return `kraite.connCheck.${this.accountId}`; },
-            connRows() {
-                // Live/last results when we have them; otherwise the idle
-                // roster (grey rows) from the payload.
-                if (this.conn.rows) return this.conn.rows;
-                return (this.d?.connectivity_servers || []).map(s => ({ ...s, status: 'idle' }));
-            },
-            connMeta(status) {
-                if (status === 'connected') return { label: 'CONNECTED', color: 'var(--pnl-up-fg)' };
-                if (status === 'not_connected') return { label: 'BLOCKED', color: 'var(--danger)' };
-                if (status === 'testing') return { label: 'TESTING', color: 'var(--warn)' };
-                return { label: 'NOT CHECKED', color: 'var(--fg-mute)' };
-            },
-            connBlockedCount() { return (this.conn.rows || []).filter(r => r.status === 'not_connected').length; },
-            async runConnCheck() {
-                if (this.conn.testing || !this.accountId) return;
-                this.conn.error = null;
-                this.conn.testing = true;
-                this.conn.startedHere = true;
-                const res = await hubUiFetch(connUrls.start, { body: { account_id: this.accountId } });
-                if (!res.ok) {
-                    this.conn.testing = false;
-                    this.conn.error = res.status === 429 ? 'Too many checks — wait a minute and retry.' : (res.data?.error || 'Could not start the check.');
-                    return;
-                }
-                this.conn.block = res.data.block_uuid;
-                this.conn.rows = res.data.servers;
-                try { localStorage.setItem(this.connKey(), this.conn.block); } catch (_) {}
-                this.pollConn();
-            },
-            async pollConn() {
-                if (this._connTimer) { clearTimeout(this._connTimer); this._connTimer = null; }
-                const block = this.conn.block, forAccount = this.accountId;
-                if (!block) return;
-                const res = await hubUiFetch(connUrls.status.replace('__UUID__', block), { signal: AbortSignal.timeout(8000) });
-                // Account switched mid-poll — drop this loop, the new account rehydrates its own.
-                if (this.accountId !== forAccount || this.conn.block !== block) return;
-                if (res.ok) {
-                    this.conn.rows = res.data.servers;
-                    if (res.data.is_complete) {
-                        this.conn.testing = false;
-                        // "Checked Xs ago" only for a check run in THIS session —
-                        // a rehydrated historical result shows "Last result".
-                        if (this.conn.startedHere) this.conn.checkedAt = Date.now();
-                        return;
-                    }
-                    this.conn.testing = true;
-                } else if (res.status >= 400 && res.status < 500) {
-                    // Terminal: the saved workflow is gone / not ours / session
-                    // expired. Forget it — never poll a dead block forever.
-                    try { localStorage.removeItem(this.connKey()); } catch (_) {}
-                    this.conn = { rows: null, block: null, testing: false, checkedAt: null, error: null, startedHere: false };
-                    return;
-                }
-                this._connTimer = setTimeout(() => this.pollConn(), 3000);
-            },
-            hydrateConn() {
-                this.conn = { rows: null, block: null, testing: false, checkedAt: null, error: null, startedHere: false };
-                if (this._connTimer) { clearTimeout(this._connTimer); this._connTimer = null; }
-                let block = null;
-                try { block = localStorage.getItem(this.connKey()); } catch (_) {}
-                if (block) { this.conn.block = block; this.pollConn(); }
-            },
-        });
-    </script>
+    {{-- State and helpers live in resources/js/pages/trader-dashboard.js --}}
 
     <div x-data="dashPage(@js($initialPayload), @js($accounts), @js($initialAccountId), @js(route('dashboard.data')), @js([
             'start' => route('dashboard.connectivity.test'),
             'status' => route('accounts.connectivity.status', '__UUID__'),
+            'dayBasisHint' => route('profile.day-basis-hint'),
         ]))">
 
         {{-- Trading day basis: the trader turned up somewhere new. We offer,
@@ -376,11 +22,12 @@
         <template x-if="d?.day_basis_hint && !basisHintAnswered">
             <div class="fixed inset-0 z-50 flex items-center justify-center p-4"
                  style="background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(3px);">
-                <div class="w-full max-w-md rounded-2xl bg-white border border-gray-200 shadow-2xl p-8">
+                <div role="dialog" aria-modal="true" aria-labelledby="day-basis-title" x-trap="! basisHintAnswered"
+                     class="w-full max-w-md rounded-2xl bg-white border border-gray-200 shadow-2xl p-8">
                     <div class="w-14 h-14 mx-auto mb-4 rounded-full bg-sky-50 border border-sky-200 flex items-center justify-center">
                         <x-feathericon-map-pin class="w-7 h-7 text-sky-600" stroke-width="2"/>
                     </div>
-                    <h2 class="font-sans font-bold text-[20px] tracking-[-0.02em] text-gray-900 mb-2 text-center">
+                    <h2 id="day-basis-title" class="font-sans font-bold text-[20px] tracking-[-0.02em] text-gray-900 mb-2 text-center">
                         You appear to be in <span x-text="d.day_basis_hint.country_name"></span>
                     </h2>
                     <p class="text-[14px] text-gray-600 leading-relaxed mb-4 text-center">
@@ -393,12 +40,13 @@
                         Only switch if you also changed the day basis on your exchange —
                         otherwise the two will disagree about which trades belong to today.
                     </p>
+                    <p x-show="basisHintError" x-cloak role="alert" class="text-[12.5px] text-red-600 text-center mb-3" x-text="basisHintError"></p>
                     <div class="flex gap-3">
-                        <button type="button" @click="answerBasisHint(false)"
+                        <button type="button" @click="answerBasisHint(false)" :disabled="basisHintSaving"
                                 class="flex-1 h-[40px] rounded-control border border-gray-300 bg-white text-[13px] font-semibold text-gray-700 hover:bg-gray-50 transition-colors">
                             Keep <span x-text="d.day_basis_hint.current_label"></span>
                         </button>
-                        <button type="button" @click="answerBasisHint(true)"
+                        <button type="button" @click="answerBasisHint(true)" :disabled="basisHintSaving"
                                 class="flex-1 h-[40px] rounded-control bg-gray-900 text-[13px] font-semibold text-white hover:bg-gray-800 transition-colors">
                             Switch to <span x-text="d.day_basis_hint.suggested_label"></span>
                         </button>
@@ -412,14 +60,15 @@
             <div x-data="{ open: true }" x-show="open" x-cloak
                  class="fixed inset-0 z-50 flex items-center justify-center p-4"
                  style="background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(3px);">
-                <div @click.outside="open = false"
+                <div @click.outside="open = false" @keydown.escape.window="open = false"
+                     role="dialog" aria-modal="true" aria-labelledby="welcome-title" x-trap="open"
                      class="w-full max-w-md rounded-2xl bg-white border border-gray-200 shadow-2xl p-8 text-center">
                     <div class="w-14 h-14 mx-auto mb-4 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center">
                         <x-feathericon-check class="w-7 h-7 text-emerald-600" stroke-width="2.5"/>
                     </div>
-                    <h2 class="font-sans font-bold text-[22px] tracking-[-0.02em] text-gray-900 mb-2">Welcome to your dashboard!</h2>
+                    <h2 id="welcome-title" class="font-sans font-bold text-[22px] tracking-[-0.02em] text-gray-900 mb-2">Welcome to your dashboard!</h2>
                     <p class="text-[14px] text-gray-600 leading-relaxed mb-6">
-                        Your 7-day free trial is running and the engine picks you up on its next trading cycle.
+                        @if (($trialDays ?? 0) > 0)Your {{ $trialDays }}-day free trial is running and the engine picks you up on its next trading cycle.@else The engine picks you up on its next trading cycle.@endif
                         Everything the bot does on your account shows up here — live.
                     </p>
                     <button type="button" @click="open = false"
@@ -438,7 +87,7 @@
                 </div>
                 <h1 class="font-sans font-bold text-[28px] tracking-[-0.02em] text-fg-1 leading-[1.1] max-[640px]:text-[24px]">Dashboard</h1>
                 <div class="text-[13px] text-fg-3 mt-1.5">
-                    Engine running autonomously · <span class="font-mono tabular-nums text-fg-2" x-text="d?.kpis?.open_count ?? 0"></span> open positions · last sync <span class="font-mono tabular-nums text-fg-2" x-text="syncAgo()"></span> ago
+                    <span x-text="engineLabel()"></span> · <span class="font-mono tabular-nums text-fg-2" x-text="d?.kpis?.open_count ?? '—'"></span> open positions · last sync <span class="font-mono tabular-nums text-fg-2" x-text="syncAgo()"></span> ago
                 </div>
             </div>
             <div class="flex items-center gap-3 flex-shrink-0 max-[820px]:flex-wrap max-[820px]:gap-y-2.5">
@@ -467,7 +116,7 @@
                 <div class="w-px h-[22px] bg-line"></div>
                 {{-- passive indicator — the page self-syncs every 10s; the icon spins while a refresh is in flight --}}
                 <div class="inline-flex items-center gap-[7px] rounded-control border border-line whitespace-nowrap h-[34px] px-3 text-[12px] font-sans font-semibold text-fg-3 cursor-default select-none">
-                    <span class="inline-flex" :class="spinning ? 'animate-spin' : ''"><x-feathericon-refresh-cw class="w-[15px] h-[15px]" stroke-width="1.75"/></span>Auto-sync · 10s
+                    <span class="inline-flex" :class="spinning ? 'animate-spin' : ''"><x-feathericon-refresh-cw class="w-[15px] h-[15px]" stroke-width="1.75"/></span><span :class="stale && 'text-warn'" x-text="stale ? 'Not updating' : 'Auto-sync · 10s'">Auto-sync · 10s</span>
                 </div>
                 <a href="{{ route('projections') }}" wire:navigate
                    class="appearance-none font-sans font-semibold rounded-control border cursor-pointer inline-flex items-center gap-[7px] whitespace-nowrap transition-colors duration-fast ease-out active:translate-y-px h-[34px] px-3 text-[12px] border-transparent bg-accent text-accent-on hover:bg-accent-hover no-underline">
@@ -487,14 +136,14 @@
                     <span>market shock circuit breaker tripped</span>
                 </template>
                 <template x-if="d?.bscs?.pause_reason === 'monitor'">
-                    <span>error-storm monitor tripped</span>
+                    <span>Kraite has switched new openings off</span>
                 </template>
                 <template x-if="d?.bscs?.pause_reason !== 'shock' && d?.bscs?.pause_reason !== 'monitor'">
                     <span>Black Swan regime is <span class="font-mono text-pnldown-strong font-semibold"><span x-text="bandMeta().label"></span> <span x-text="scoreDisplay()"></span></span></span>
                 </template>
                 {{-- The monitor latch never expires on its own — a countdown here would lie. --}}
                 <template x-if="d?.bscs?.pause_reason === 'monitor'">
-                    <span>. Holds until cleared from Runtime Settings</span>
+                    <span>. They stay off until Kraite switches them back on</span>
                 </template>
                 <span x-show="d?.bscs?.pause_reason !== 'monitor' && d?.bscs?.cooldown_remaining">. Resumes in <span class="font-mono text-pnldown-strong font-semibold" x-text="d.bscs.cooldown_remaining"></span></span>.
                 Existing positions are still managed.
@@ -520,8 +169,8 @@
                     <template x-if="spark(d?.kpis?.balance_spark)">
                         <div class="ml-auto w-[84px] min-w-0 flex-shrink">
                             <svg class="block w-full" viewBox="0 0 84 28" preserveAspectRatio="none" width="84" height="28">
-                                <path :d="spark(d.kpis.balance_spark).area" fill="color-mix(in srgb, var(--pnl-up-fg) 14%, transparent)"/>
-                                <path :d="spark(d.kpis.balance_spark).line" fill="none" stroke="var(--pnl-up-fg)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+                                <path :d="spark(d.kpis.balance_spark).area" :fill="`color-mix(in srgb, ${spark(d.kpis.balance_spark).tone} 14%, transparent)`"/>
+                                <path :d="spark(d.kpis.balance_spark).line" fill="none" :stroke="spark(d.kpis.balance_spark).tone" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
                             </svg>
                         </div>
                     </template>
@@ -574,8 +223,8 @@
                     <template x-if="spark(d?.kpis?.pnl_30d_spark)">
                         <div class="ml-auto w-[84px] min-w-0 flex-shrink">
                             <svg class="block w-full" viewBox="0 0 84 28" preserveAspectRatio="none" width="84" height="28">
-                                <path :d="spark(d.kpis.pnl_30d_spark).area" fill="color-mix(in srgb, var(--pnl-up-fg) 14%, transparent)"/>
-                                <path :d="spark(d.kpis.pnl_30d_spark).line" fill="none" stroke="var(--pnl-up-fg)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+                                <path :d="spark(d.kpis.pnl_30d_spark).area" :fill="`color-mix(in srgb, ${spark(d.kpis.pnl_30d_spark).tone} 14%, transparent)`"/>
+                                <path :d="spark(d.kpis.pnl_30d_spark).line" fill="none" :stroke="spark(d.kpis.pnl_30d_spark).tone" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
                             </svg>
                         </div>
                     </template>
@@ -588,7 +237,7 @@
                     <x-feathericon-layers class="w-3 h-3" stroke-width="1.75"/>Open positions
                 </div>
                 <div class="flex items-center gap-2.5 min-w-0">
-                    <span class="font-mono font-semibold text-[24px] tracking-[-0.025em] text-fg-1 tabular-nums leading-none" x-text="d?.kpis?.open_count ?? 0"></span>
+                    <span class="font-mono font-semibold text-[24px] tracking-[-0.025em] text-fg-1 tabular-nums leading-none" x-text="d?.pending ? '—' : (d?.kpis?.open_count ?? 0)"></span>
                     <div class="ml-auto flex flex-col gap-1 w-24 min-w-0 flex-shrink" x-show="(d?.kpis?.open_count ?? 0) > 0">
                         <div class="flex h-1.5 rounded-chip overflow-hidden gap-0.5">
                             <span class="rounded-chip" :style="`flex: ${d?.kpis?.long_count || 0}; background: var(--pnl-up-fg)`" x-show="(d?.kpis?.long_count ?? 0) > 0"></span>
@@ -599,7 +248,7 @@
                             <span class="font-mono text-[10px] font-semibold text-pnldown" x-text="(d?.kpis?.short_count ?? 0) + 'S'"></span>
                         </div>
                     </div>
-                    <span class="ml-auto font-mono text-[9px] tracking-[0.07em] uppercase text-fg-mute" x-show="(d?.kpis?.open_count ?? 0) === 0">Engine idle</span>
+                    <span class="ml-auto font-mono text-[9px] tracking-[0.07em] uppercase text-fg-mute" x-show="!d?.pending && (d?.kpis?.open_count ?? 0) === 0">Engine idle</span>
                 </div>
             </div>
         </div>
@@ -662,9 +311,9 @@
                 <div class="w-12 h-12 rounded-control border border-line flex items-center justify-center text-fg-mute mb-4"><x-feathericon-layers class="w-6 h-6" stroke-width="1.75"/></div>
                 <h4 class="font-sans font-semibold text-[20px] text-fg-1 leading-[1.2] tracking-[-0.01em] mb-1.5">No open positions</h4>
                 <p class="text-[13.5px] text-fg-3 max-w-[400px] leading-[1.5]"
-                   x-text="engineEmpty() ? `The engine isn't holding anything right now. New positions will appear here the moment the bot opens one.` : `No ${filter.toLowerCase()} positions on this account right now.`"></p>
+                   x-text="d?.pending ? 'Loading this account…' : engineEmpty() ? `The engine isn't holding anything right now. New positions will appear here the moment the bot opens one.` : `No ${filter.toLowerCase()} positions on this account right now.`"></p>
                 <span class="mt-[18px] inline-flex items-center gap-[7px] font-mono text-[10.5px] font-medium tracking-[0.08em] uppercase text-fg-mute">
-                    <span class="w-1.5 h-1.5 rounded-chip bg-green-500"></span>Engine running · scanning for entries
+                    <span class="w-1.5 h-1.5 rounded-chip" :class="engineActive() ? 'bg-green-500' : 'bg-warn'"></span><span x-text="engineActive() ? 'Engine running · scanning for entries' : engineLabel()"></span>
                 </span>
             </div>
 
@@ -898,7 +547,7 @@
                     </div>
 
                     {{-- empty: no events (after the active-only filter) --}}
-                    <div x-show="activityRows().length === 0" x-cloak class="flex-1 flex flex-col items-center justify-center text-center py-[52px] px-5">
+                    <div x-show="!d?.pending && activityRows().length === 0" x-cloak class="flex-1 flex flex-col items-center justify-center text-center py-[52px] px-5">
                         <div class="w-12 h-12 rounded-control border border-line flex items-center justify-center text-fg-mute mb-4"><x-feathericon-cpu class="w-6 h-6" stroke-width="1.75"/></div>
                         <h4 class="font-sans font-semibold text-[16px] text-fg-1 mb-1.5" x-text="activeOnly ? 'No active-position activity' : 'No activity yet'"></h4>
                         <p class="text-[13px] text-fg-3 max-w-[400px]" x-text="activeOnly ? 'No events from positions that are currently open. Toggle off to see the full history.' : 'Position opens, closes and WAPs will stream here as the engine trades this account.'"></p>
@@ -1049,7 +698,7 @@ MARKDOWN;
                             <span class="font-mono text-[9.5px] tracking-[0.06em] ml-auto self-center inline-flex items-center gap-[5px]"
                                   :class="(d?.bscs?.pause_reason === 'shock' || d?.bscs?.pause_reason === 'monitor') ? 'text-warn font-bold' : 'text-fg-mute'">
                                 <template x-if="d?.bscs?.pause_reason === 'shock' || d?.bscs?.pause_reason === 'monitor'"><span class="w-[6px] h-[6px] rounded-chip bg-warn animate-pulse-soft"></span></template>
-                                <span x-text="!(d?.bscs?.paused ?? d?.bscs?.blocked) ? 'NEW POS. ALLOWED' : (d?.bscs?.pause_reason === 'shock' ? 'MARKET SHOCK' : (d?.bscs?.pause_reason === 'monitor' ? 'ERROR STORM' : 'NEW POS. PAUSED'))"></span>
+                                <span x-text="!(d?.bscs?.paused ?? d?.bscs?.blocked) ? 'NEW POS. ALLOWED' : (d?.bscs?.pause_reason === 'shock' ? 'MARKET SHOCK' : 'NEW POS. PAUSED')"></span>
                             </span>
                         </div>
                         <div>
@@ -1068,8 +717,8 @@ MARKDOWN;
                             </div>
                         </div>
                         <div class="text-[12px] text-fg-3" x-text="d?.bscs?.status"></div>
-                        <div x-show="d?.bscs?.position_cap" x-cloak
-                             class="flex flex-col gap-1 py-[9px] px-[11px] rounded-control border border-line-soft bg-surface-2">
+                        <template x-if="d?.bscs?.position_cap">
+                        <div class="flex flex-col gap-1 py-[9px] px-[11px] rounded-control border border-line-soft bg-surface-2">
                             <div class="flex items-center justify-between gap-3">
                                 <span class="font-mono text-[9px] font-semibold tracking-[0.08em] uppercase text-fg-mute">BSCS position cap</span>
                                 <span class="font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap"
@@ -1081,10 +730,11 @@ MARKDOWN;
                                 Saved limit unchanged; BSCS does not close existing positions.
                             </span>
                         </div>
+                        </template>
                         <div x-show="d?.bscs?.blocked" x-cloak
                              class="flex items-start gap-[9px] py-[11px] px-[13px] rounded-control bg-pnldown-bg text-pnldown text-[12px] leading-[1.45] border" style="border-color: color-mix(in srgb, var(--danger) 38%, transparent);">
                             <x-feathericon-alert-triangle class="w-[15px] h-[15px] flex-shrink-0 mt-0.5" stroke-width="1.75"/>
-                            <span>New position openings <strong class="font-bold">paused by the <span x-text="d?.bscs?.pause_reason === 'shock' ? 'market shock breaker' : 'regime gate'"></span></strong><span x-show="d?.bscs?.cooldown_remaining"> · resumes in <span class="font-semibold" x-text="d.bscs.cooldown_remaining"></span></span>. Existing positions are still managed.</span>
+                            <span>New position openings <strong class="font-bold">paused by the <span x-text="d?.bscs?.pause_reason === 'shock' ? 'market shock breaker' : (d?.bscs?.pause_reason === 'monitor' ? 'Kraite switch' : 'regime gate')"></span></strong><span x-show="d?.bscs?.cooldown_remaining"> · resumes in <span class="font-semibold" x-text="d.bscs.cooldown_remaining"></span></span>. Existing positions are still managed.</span>
                         </div>
                         {{-- sub-signals — raw values + fired state (heterogeneous scales, no fake bars) --}}
                         <div class="flex flex-col gap-[9px] pt-[3px]">
@@ -1207,5 +857,4 @@ MARKDOWN;
 
     </div>
 
-    <style>[x-cloak] { display: none !important; }</style>
-</x-app-layout>
+    </x-app-layout>

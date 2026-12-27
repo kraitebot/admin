@@ -7,14 +7,8 @@ it('keeps every admin BSCS consumer behind the unified facade', function (): voi
 
     expect($appRoot)->not->toBeFalse();
 
-    $forbidden = [
-        'BscsState::current()',
-        'use Kraite\\Core\\Support\\MarketRegime\\CrowdingMultiplier;',
-        'use Kraite\\Core\\Support\\MarketRegime\\DirectionalBookRisk;',
-        'use Kraite\\Core\\Support\\MarketRegime\\FragileMarginMultiplier;',
-        'use Kraite\\Core\\Support\\MarketRegime\\RegimeCountMultiplier;',
-        'use Kraite\\Core\\Support\\MarketRegime\\RegimeLeverageMultiplier;',
-    ];
+    // Matches the class by name, however it is imported or qualified.
+    $forbidden = '/\b(DirectionalBookRisk|CrowdingMultiplier|FragileMarginMultiplier|RegimeCountMultiplier|RegimeLeverageMultiplier)\b|\bBscsState::current\s*\(/';
     $violations = [];
     $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($appRoot));
 
@@ -28,10 +22,8 @@ it('keeps every admin BSCS consumer behind the unified facade', function (): voi
             continue;
         }
 
-        foreach ($forbidden as $token) {
-            if (str_contains($source, $token)) {
-                $violations[] = str_replace($appRoot.DIRECTORY_SEPARATOR, '', $file->getPathname()).': '.$token;
-            }
+        if (preg_match($forbidden, $source, $match) !== 0) {
+            $violations[] = str_replace($appRoot.DIRECTORY_SEPARATOR, '', $file->getPathname()).': '.($match[0] ?? 'unreadable');
         }
     }
 

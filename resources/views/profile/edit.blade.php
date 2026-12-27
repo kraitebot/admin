@@ -1,5 +1,4 @@
 @php
-    $user = auth()->user();
     // Content-area form control (light/dark via the content theme tokens).
     $ctrl = 'h-[42px] w-full px-3 bg-input border border-line rounded-control text-[13px] text-fg-1 font-sans transition-colors duration-fast ease-out focus:border-accent focus:outline-none';
     $lbl = 'font-mono text-[10px] font-semibold tracking-[0.11em] uppercase text-fg-mute mb-[7px]';
@@ -20,7 +19,7 @@
             <div class="text-[13px] text-fg-3 mt-1.5">Your trader identity and sign-in credentials.</div>
         </div>
         <div class="flex items-center gap-2.5 flex-shrink-0">
-            <span class="w-[38px] h-[38px] rounded-full text-accent font-mono font-bold text-[14px] flex items-center justify-center" style="background: color-mix(in srgb, var(--accent) 18%, transparent)">{{ collect(explode(' ', trim($user->name)))->filter()->map(fn ($w) => mb_strtoupper(mb_substr($w, 0, 1)))->take(2)->implode('') ?: '?' }}</span>
+            <span class="w-[38px] h-[38px] rounded-full text-accent font-mono font-bold text-[14px] flex items-center justify-center" style="background: color-mix(in srgb, var(--accent) 18%, transparent)">{{ \App\Support\Initials::of($user->name) }}</span>
             <div class="flex flex-col leading-[1.2]">
                 <span class="text-[13px] font-semibold text-fg-1">{{ $user->name }}</span>
                 <span class="font-mono text-[10px] text-fg-mute tracking-[0.04em]">{{ $user->is_admin ? 'SYSADMIN' : 'TRADER' }}</span>
@@ -120,9 +119,10 @@
             </div>
             <div class="p-5">
                 <p class="text-[13px] text-fg-3 leading-[1.55] max-w-[520px] mb-4">
-                    Permanently delete your account and all of its data. This cannot be undone — exchange connections,
-                    configuration and history are removed. Open positions are not closed by this action; detach your
-                    exchange accounts first if you want the bot to stop trading.
+                    Permanently delete your account. This cannot be undone: your sign-in, passkeys, phone access,
+                    exchange connections, stored keys and settings are removed.
+                    Payment and wallet records are kept without your name or email, and the address and text of past notifications are erased.
+                    Close all your positions first: an account with open positions cannot be deleted.
                 </p>
 
                 <button type="button" x-show="!confirming" @click="confirming = true"
@@ -156,5 +156,4 @@
 
     </div>
 
-    <style>[x-cloak] { display: none !important; }</style>
-</x-app-layout>
+    </x-app-layout>

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Api\V1;
 
+use App\Rules\ExpoPushToken;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 
@@ -25,12 +26,7 @@ final class LogoutRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'expo_push_token' => [
-                'nullable',
-                'string',
-                'max:255',
-                'regex:/\A(?:Expo|Exponent)PushToken\[[A-Za-z0-9_-]+\]\z/',
-            ],
+            'expo_push_token' => ['nullable', ...ExpoPushToken::rules()],
         ];
     }
 }

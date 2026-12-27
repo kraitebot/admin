@@ -13,6 +13,7 @@ use App\Services\PasskeyChallengeStore;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use Laravel\Passkeys\Actions\DeletePasskey;
 use Laravel\Passkeys\Actions\GenerateRegistrationOptions;
 use Laravel\Passkeys\Actions\GenerateVerificationOptions;
@@ -21,6 +22,7 @@ use Laravel\Passkeys\Actions\VerifyPasskey;
 use Laravel\Passkeys\Passkey;
 use Laravel\Passkeys\Passkeys;
 use Laravel\Passkeys\Support\WebAuthn;
+use Webauthn\Exception\WebauthnException;
 use Webauthn\PublicKeyCredentialCreationOptions;
 use Webauthn\PublicKeyCredentialRequestOptions;
 
@@ -34,6 +36,7 @@ final class PasskeyController extends Controller
         return response()->json([
             'data' => $user->passkeys()
                 ->latest()
+                ->orderByDesc('id')
                 ->get()
                 ->map(fn (Passkey $passkey): array => [
                     'id' => (int) $passkey->id,
@@ -125,7 +128,12 @@ final class PasskeyController extends Controller
             ceremony: 'authentication',
         );
         $options = WebAuthn::fromJson($serializedOptions, PublicKeyCredentialRequestOptions::class);
-        $passkey = $verify($request->credential(), $options);
+        try {
+            $passkey = $verify($request->credential(), $options);
+        } catch (WebauthnException) {
+            // A wrong signature or origin is a refused credential, not a crash.
+            throw ValidationException::withMessages(['credential' => ['Invalid passkey response.']]);
+        }
 
         if (! Passkeys::allowsLogin($request, $passkey) || ! ($passkey->user instanceof User)) {
             throw new AuthenticationException('Unable to sign in with this passkey.');
@@ -133,7 +141,7 @@ final class PasskeyController extends Controller
 
         return response()->json($tokens->issue(
             $passkey->user,
-            $request->string('device_name')->trim()->toString() ?: 'Kraite iPhone',
+            $request->string('device_name')->toString(),
         ));
     }
 

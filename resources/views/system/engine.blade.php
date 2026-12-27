@@ -1,157 +1,5 @@
 <x-app-layout active="engine" :title="'Kraite — Engine'">
-    <script>
-        // Engine page state. Gauges seed server-side and re-poll every 15s;
-        // fleet pivots come from the existing per-prefix steps feed and only
-        // the ACTIVE tab polls; the failures tab refreshes on activation and
-        // after every triage action.
-        window.enginePage = (urls, initial) => ({
-            gauges: initial.gauges,
-            failures: initial.failures,
-            tab: 'default',                    // 'default' | 'trading' | 'failures'
-            fleet: { default: null, trading: null },
-            fleetLoading: false,
-            failuresLoading: false,
-            busyClass: null,                   // class currently being AI-triaged
-            verdictFor: null,                  // failure row shown in the verdict popup
-            onlyProcessing: false,             // fleet tabs: show only classes with running work
-            resolveAllArmed: false,            // master resolve needs a second tap
-            syncing: false,                    // header indicator spins while a refresh is in flight
-            toast: null,
-            _timer: null,
-            _toastTimer: null,
-            _armTimer: null,
-
-            STATES: ['Pending', 'Throttled', 'Dispatched', 'Running', 'Completed', 'Skipped', 'NotRunnable', 'Failed', 'Cancelled', 'Stopped'],
-
-            init() {
-                this.loadFleet(this.tab);
-                this._timer = setInterval(() => { if (! document.hidden) this.tick(); }, 10000);
-            },
-            destroy() {
-                if (this._timer) { clearInterval(this._timer); this._timer = null; }
-            },
-            async tick() {
-                if (this.syncing) return;
-                this.syncing = true;
-                try {
-                    await Promise.all([
-                        hubUiFetch(urls.data).then((res) => { if (res.ok) this.gauges = res.data.gauges; }),
-                        this.tab === 'failures' ? this.loadFailures() : this.loadFleet(this.tab),
-                    ]);
-                } finally {
-                    // Grace so the spin registers even on a fast response —
-                    // a 60ms flicker reads as broken, not as activity.
-                    setTimeout(() => { this.syncing = false; }, 450);
-                }
-            },
-
-            switchTab(tab) {
-                this.tab = tab;
-                if (tab === 'failures') this.loadFailures();
-                else this.loadFleet(tab);
-            },
-            async loadFleet(prefix) {
-                if (this.fleetLoading) return;
-                this.fleetLoading = true;
-                try {
-                    const res = await hubUiFetch(urls.fleet[prefix]);
-                    if (res.ok) this.fleet[prefix] = res.data;
-                } finally {
-                    this.fleetLoading = false;
-                }
-            },
-            async loadFailures() {
-                if (this.failuresLoading) return;
-                this.failuresLoading = true;
-                try {
-                    const res = await hubUiFetch(urls.failures);
-                    if (res.ok) this.failures = res.data.failures;
-                } finally {
-                    this.failuresLoading = false;
-                }
-            },
-
-            // ---------- triage actions ----------
-            async troubleshoot(row) {
-                if (this.busyClass) return;
-                this.busyClass = row.class;
-                try {
-                    const res = await hubUiFetch(urls.troubleshoot, { body: { class: row.class } });
-                    if (res.ok) {
-                        row.verdict = res.data.verdict;
-                        this.verdictFor = row;
-                    } else {
-                        this.flash(res.data.error || 'Troubleshoot failed', 'error');
-                    }
-                } finally {
-                    this.busyClass = null;
-                }
-            },
-            async resolve(row) {
-                const res = await hubUiFetch(urls.resolve, { body: { class: row.class } });
-                if (res.ok) {
-                    this.failures = this.failures.filter((f) => f.class !== row.class);
-                    if (this.verdictFor && this.verdictFor.class === row.class) this.verdictFor = null;
-                    this.flash(`Resolved ${res.data.resolved} occurrence${res.data.resolved === 1 ? '' : 's'}`, 'ok');
-                } else {
-                    this.flash(res.data.error || 'Resolve failed', 'error');
-                }
-            },
-            // Master resolve: first tap arms (3s), second tap sweeps every
-            // unresolved failure across all tables.
-            async resolveAll() {
-                if (!this.resolveAllArmed) {
-                    this.resolveAllArmed = true;
-                    if (this._armTimer) clearTimeout(this._armTimer);
-                    this._armTimer = setTimeout(() => { this.resolveAllArmed = false; }, 3000);
-                    return;
-                }
-                this.resolveAllArmed = false;
-                if (this._armTimer) clearTimeout(this._armTimer);
-                const res = await hubUiFetch(urls.resolveAll, { body: {} });
-                if (res.ok) {
-                    this.failures = [];
-                    this.verdictFor = null;
-                    this.flash(`Resolved ${res.data.resolved} occurrence${res.data.resolved === 1 ? '' : 's'} — slate clean`, 'ok');
-                    this.tick();
-                } else {
-                    this.flash(res.data.error || 'Resolve-all failed', 'error');
-                }
-            },
-            fleetRows(prefix) {
-                const rows = this.fleet[prefix]?.rows || [];
-                if (!this.onlyProcessing) return rows;
-                return rows.filter((r) => (r.states.Running ?? 0) > 0);
-            },
-            flash(text, kind) {
-                this.toast = { text, kind };
-                if (this._toastTimer) clearTimeout(this._toastTimer);
-                this._toastTimer = setTimeout(() => { this.toast = null; }, 2600);
-            },
-
-            // ---------- formatting ----------
-            fmt(v) {
-                return (v === null || v === undefined) ? '—' : Number(v).toLocaleString('en-US');
-            },
-            trendMeta() {
-                const d = this.gauges.combined?.flow_delta_10m;
-                if (d === null || d === undefined) return { label: 'NO DATA', color: 'var(--fg-mute)' };
-                if (d > 0) return { label: `GROWING +${this.fmt(d)} / 10M`, color: 'var(--danger)' };
-                if (d < 0) return { label: `DRAINING ${this.fmt(d)} / 10M`, color: 'var(--pnl-up-fg)' };
-                return { label: 'FLAT / 10M', color: 'var(--fg-mute)' };
-            },
-            fleetSub(key) {
-                const f = this.gauges.fleets || {};
-                return `CALC ${this.fmt(f.default?.[key])} · TRADING ${this.fmt(f.trading?.[key])}`;
-            },
-            stateCount(row, state) {
-                return row.states[state] ?? 0;
-            },
-            rowTotal(row) {
-                return Object.values(row.states).reduce((a, b) => a + b, 0);
-            },
-        });
-    </script>
+    {{-- State and helpers live in resources/js/pages/engine.js --}}
 
     <div x-data="enginePage(@js([
             'data' => route('system.engine.data'),
@@ -242,17 +90,23 @@
                 </span>
                 <div class="min-h-[60px] flex items-center">
                     <span class="font-mono text-[26px] font-bold tabular-nums tracking-[-0.01em] leading-none"
-                          :style="`color: ${(gauges.combined?.failures ?? 0) > 0 ? 'var(--danger)' : 'var(--pnl-up-fg)'}`"
+                          :style="`color: ${gauges.combined?.failures == null ? 'var(--fg-mute)' : (gauges.combined.failures > 0 ? 'var(--danger)' : 'var(--pnl-up-fg)')}`"
                           x-text="fmt(gauges.combined?.failures)"></span>
                 </div>
                 <span class="mt-auto font-mono text-[9.5px] tracking-[0.08em] uppercase text-fg-mute">Non-recovered · unresolved</span>
             </div>
         </div>
 
+        <div x-show="gaugesError || gauges.combined?.failures == null" x-cloak role="status"
+             class="-mt-3 mb-6 flex items-center gap-2 font-mono text-[11px]" style="color: var(--danger)">
+            <x-feathericon-alert-triangle class="w-[13px] h-[13px] flex-shrink-0" stroke-width="1.75"/>
+            <span x-text="gaugesError ? `Could not refresh the gauges. Last read ${new Date(gaugesAt).toLocaleTimeString('en-GB')}.` : 'Could not read the step tables. The gauges are unknown.'"></span>
+        </div>
+
         {{-- ===================== TABS ===================== --}}
-        <div class="flex items-center gap-1 mb-4 border-b border-line overflow-x-auto">
+        <div role="tablist" class="flex items-center gap-1 mb-4 border-b border-line overflow-x-auto">
             <template x-for="t in [['default','Calculation'],['trading','Trading'],['failures','Failures']]" :key="t[0]">
-                <button type="button" @click="switchTab(t[0])"
+                <button type="button" role="tab" :aria-selected="tab === t[0]" @click="switchTab(t[0])"
                         :class="tab === t[0] ? 'text-fg-1 border-accent' : 'text-fg-3 border-transparent hover:text-fg-1'"
                         class="appearance-none bg-transparent cursor-pointer font-mono text-[12px] font-semibold tracking-[0.05em] uppercase px-4 h-[42px] inline-flex items-center gap-2 border-0 border-b-2 whitespace-nowrap transition-colors duration-fast"
                         style="border-bottom-style: solid">
@@ -275,8 +129,8 @@
                     </h4>
                     <div class="flex items-center gap-3.5">
                         {{-- only-processing switcher: classes with running work --}}
-                        <button type="button" @click="onlyProcessing = !onlyProcessing"
-                                class="appearance-none bg-transparent border-0 cursor-pointer inline-flex items-center gap-2 p-0">
+                        <button type="button" role="switch" :aria-checked="onlyProcessing" @click="onlyProcessing = !onlyProcessing"
+                                class="appearance-none bg-transparent border-0 cursor-pointer inline-flex items-center gap-2 p-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
                             <span class="w-[30px] h-[17px] rounded-chip relative transition-colors duration-fast"
                                   :style="`background: ${onlyProcessing ? 'var(--accent)' : 'var(--bg-elev-3)'}`">
                                 <span class="absolute top-[2px] w-[13px] h-[13px] rounded-chip bg-white transition-all duration-fast"
@@ -286,10 +140,12 @@
                                   :class="onlyProcessing ? 'text-fg-1' : 'text-fg-mute'">Only processing</span>
                         </button>
                         <span class="font-mono text-[10.5px] text-fg-mute tabular-nums"
-                              x-text="fleet[prefix] ? `${fleetRows(prefix).length} classes` : 'loading…'"></span>
+                              x-text="fleet[prefix] ? `${fleetRows(prefix).length} classes` : (fleetError[prefix] ? 'unavailable' : 'loading…')"></span>
                     </div>
                 </div>
-                <div x-show="!fleet[prefix]" class="py-10 text-center font-mono text-[11px] text-fg-mute">Loading fleet…</div>
+                <div x-show="!fleet[prefix] && !fleetError[prefix]" class="py-10 text-center font-mono text-[11px] text-fg-mute">Loading fleet…</div>
+                <div x-show="fleetError[prefix]" x-cloak role="status" class="py-3 text-center font-mono text-[11px]" style="color: var(--danger)"
+                     x-text="fleet[prefix] ? 'Could not refresh this fleet. The rows below are older.' : 'Could not load this fleet.'"></div>
                 <div x-show="fleet[prefix]" class="overflow-x-auto">
                     <table class="w-full border-collapse min-w-[880px]">
                         <thead>
@@ -359,7 +215,10 @@
                 </x-slot:right>
             </x-ui.card-head>
 
-            <div x-show="failures.length === 0" class="py-12 text-center">
+            <div x-show="failuresError" x-cloak role="status" class="py-3 px-5 text-center font-mono text-[11px]" style="color: var(--danger)"
+                 x-text="failures.length ? 'Could not refresh the failures. The list below is older.' : 'Could not load the failures.'"></div>
+
+            <div x-show="failures.length === 0 && !failuresError" class="py-12 text-center">
                 <div class="font-sans text-[14px] font-semibold text-fg-1 mb-1">Nothing to triage.</div>
                 <div class="font-mono text-[11px] text-fg-mute">No unresolved, non-recovered failures in the last two weeks.</div>
             </div>
@@ -384,13 +243,13 @@
                             <template x-if="busyClass !== row.class"><x-feathericon-zap class="w-[13px] h-[13px]" stroke-width="1.75"/></template>
                             <span x-text="busyClass === row.class ? 'Analysing…' : 'Troubleshoot with AI'"></span>
                         </button>
-                        <button type="button" x-show="row.verdict" @click="verdictFor = row"
+                        <button type="button" x-show="row.verdict" @click="openVerdict(row)"
                                 class="appearance-none font-sans font-semibold rounded-control border border-transparent cursor-pointer inline-flex items-center gap-[6px] whitespace-nowrap transition-colors duration-fast ease-out h-[38px] px-2.5 text-[12px] bg-transparent hover:bg-hover max-[640px]:flex-1 max-[640px]:justify-center"
                                 style="color: var(--accent)">
                             <x-feathericon-file-text class="w-[13px] h-[13px]" stroke-width="1.75"/>Verdict
                         </button>
-                        <button type="button" @click="resolve(row)"
-                                class="appearance-none font-sans font-semibold rounded-control border border-transparent cursor-pointer inline-flex items-center gap-[6px] whitespace-nowrap transition-colors duration-fast ease-out h-[38px] px-2.5 text-[12px] bg-transparent text-fg-3 hover:bg-hover hover:text-fg-1 max-[640px]:flex-1 max-[640px]:justify-center">
+                        <button type="button" @click="resolve(row)" :disabled="resolving.includes(row.class) || resolvingAll"
+                                class="disabled:opacity-50 appearance-none font-sans font-semibold rounded-control border border-transparent cursor-pointer inline-flex items-center gap-[6px] whitespace-nowrap transition-colors duration-fast ease-out h-[38px] px-2.5 text-[12px] bg-transparent text-fg-3 hover:bg-hover hover:text-fg-1 max-[640px]:flex-1 max-[640px]:justify-center">
                             <x-feathericon-check class="w-[13px] h-[13px]" stroke-width="1.75"/>Resolve
                         </button>
                     </div>
@@ -400,26 +259,28 @@
 
         {{-- ===================== VERDICT POPUP ===================== --}}
         <div x-show="verdictFor" x-cloak
-             @keydown.escape.window="verdictFor = null"
+             @keydown.escape.window="closeVerdict()"
+             @keydown.tab="trapVerdictFocus($event)"
              class="fixed inset-0 z-[80] flex items-center justify-center p-4">
-            <div class="absolute inset-0 bg-black/60 backdrop-blur-[2px]" @click="verdictFor = null"></div>
-            <div class="relative bg-surface border border-line-strong rounded-surface shadow-3 w-full max-w-[560px] max-h-[80vh] flex flex-col">
+            <div class="absolute inset-0 bg-black/60 backdrop-blur-[2px]" @click="closeVerdict()"></div>
+            <div x-ref="verdictDialog" role="dialog" aria-modal="true" aria-labelledby="engine-verdict-title"
+                 class="relative bg-surface border border-line-strong rounded-surface shadow-3 w-full max-w-[560px] max-h-[80vh] flex flex-col">
                 <div class="flex items-center justify-between gap-3 py-3.5 px-5 border-b border-line-soft">
                     <div class="min-w-0">
-                        <div class="font-sans text-[14px] font-bold text-fg-1">AI verdict</div>
+                        <div id="engine-verdict-title" class="font-sans text-[14px] font-bold text-fg-1">AI verdict</div>
                         <div class="font-mono text-[10px] text-fg-mute break-all" x-text="verdictFor?.class"></div>
                     </div>
-                    <button type="button" @click="verdictFor = null"
-                            class="appearance-none bg-transparent border-0 cursor-pointer text-fg-3 hover:text-fg-1 p-1">
+                    <button type="button" x-ref="verdictClose" @click="closeVerdict()" aria-label="Close"
+                            class="appearance-none bg-transparent border-0 cursor-pointer text-fg-3 hover:text-fg-1 p-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
                         <x-feathericon-x class="w-[18px] h-[18px]" stroke-width="1.75"/>
                     </button>
                 </div>
                 <div class="p-5 overflow-y-auto text-[13px] text-fg-2 leading-relaxed whitespace-pre-wrap" x-text="verdictFor?.verdict"></div>
                 <div class="flex items-center justify-end gap-2 py-3 px-5 border-t border-line-soft">
-                    <button type="button" @click="verdictFor = null"
+                    <button type="button" @click="closeVerdict()"
                             class="appearance-none font-sans font-semibold rounded-control border border-transparent cursor-pointer inline-flex items-center whitespace-nowrap transition-colors duration-fast ease-out bg-transparent text-fg-3 hover:bg-hover hover:text-fg-1 h-[34px] px-3 text-[12.5px]">Close</button>
-                    <button type="button" @click="resolve(verdictFor)"
-                            class="appearance-none font-sans font-semibold rounded-control border-0 cursor-pointer inline-flex items-center gap-[7px] whitespace-nowrap transition-colors duration-fast ease-out text-white hover:opacity-90 h-[34px] px-3.5 text-[12.5px]"
+                    <button type="button" @click="resolve(verdictFor)" :disabled="resolvingAll || resolving.includes(verdictFor?.class)"
+                            class="disabled:opacity-50 appearance-none font-sans font-semibold rounded-control border-0 cursor-pointer inline-flex items-center gap-[7px] whitespace-nowrap transition-colors duration-fast ease-out text-white hover:opacity-90 h-[34px] px-3.5 text-[12.5px]"
                             style="background: var(--pnl-up-fg)">
                         <x-feathericon-check class="w-[14px] h-[14px]" stroke-width="1.75"/>Mark resolved
                     </button>

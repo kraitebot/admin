@@ -6,12 +6,9 @@ namespace App\Http\Controllers;
 
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 use Illuminate\View\View;
-use Kraite\Core\Models\Kraite;
 use Kraite\Core\Models\MarketRegimeSnapshot;
 use Kraite\Core\Support\MarketRegime\Bscs;
-use Throwable;
 
 /**
  * BSCS — Black Swan Composite Score feature page.
@@ -31,85 +28,50 @@ final class BscsController extends Controller
         return view('bscs.index');
     }
 
+    /**
+     * The market-wide regime reading, for any signed-in trader. Fields are
+     * listed one by one: the full state dump also carries fleet-wide open
+     * position counts and margin at risk, which belong to other customers.
+     */
     public function data(): JsonResponse
     {
-        $payload = Bscs::current()->toArray();
-
-        // The BSCS state payload doesn't surface the override reason —
-        // pull it directly so the override-active panel can show the audit
-        // string the operator submitted.
-        $payload['override_reason'] = Kraite::query()->value('bscs_override_reason');
-
-        $payload['timeline'] = $this->timeline()->map(fn (MarketRegimeSnapshot $s): array => [
-            't' => $s->computed_at?->toIso8601String(),
-            'score' => (int) $s->bscs_score,
-            'band' => $s->bscs_band,
-            'signals' => [
-                'vol_expansion' => ['value' => $s->vol_expansion_value, 'fired' => (bool) $s->vol_expansion_fired],
-                'range_blowout' => ['value' => $s->range_blowout_value, 'fired' => (bool) $s->range_blowout_fired],
-                'corr_regime' => ['value' => $s->corr_regime_value, 'fired' => (bool) $s->corr_regime_fired],
-                'rejection_pct' => ['value' => $s->rejection_pct_value, 'fired' => (bool) $s->rejection_pct_fired],
-                'fut_vol' => ['value' => $s->fut_vol_value, 'fired' => (bool) $s->fut_vol_fired],
-            ],
-        ])->all();
-
-        return response()->json($payload);
-    }
-
-    /**
-     * Engage a time-boxed manual override that bypasses the BSCS cooldown.
-     * Spec defaults: 4h default, 24h max. Reason is required for the audit
-     * trail — modelLog captures every engage so the operator can reconstruct
-     * "who told the bot to keep trading during a high-score window".
-     */
-    public function engageOverride(Request $request): JsonResponse
-    {
-        $validated = $request->validate([
-            'hours' => ['required', 'numeric', 'min:0.5', 'max:24'],
-            'reason' => ['required', 'string', 'min:3', 'max:255'],
-        ]);
-
-        try {
-            $singleton = Kraite::query()->first();
-            if (! $singleton) {
-                return response()->json(['ok' => false, 'error' => 'Kraite singleton not found.'], 404);
-            }
-
-            $singleton->bscs_override_until = now()->addMinutes((int) round((float) $validated['hours'] * 60));
-            $singleton->bscs_override_reason = (string) $validated['reason'];
-            $singleton->save();
-        } catch (Throwable $e) {
-            return response()->json(['ok' => false, 'error' => $e->getMessage(), 'exception' => $e::class], 500);
-        }
+        $state = Bscs::current();
+        $snapshot = $state->latestSnapshot();
 
         return response()->json([
-            'ok' => true,
-            'override_until' => $singleton->bscs_override_until?->toIso8601String(),
-            'override_reason' => $singleton->bscs_override_reason,
+            'score' => $state->score(),
+            'band' => $state->band()?->value,
+            'synced_at' => $state->syncedAt()?->toIso8601String(),
+            'age_seconds' => $state->ageSeconds(),
+            'is_stale' => $state->isStale(),
+            'should_block_opens' => $state->shouldBlockOpens(),
+            'cooldown_active' => $state->isCooldownActive(),
+            'cooldown_until' => $state->cooldownUntil()?->toIso8601String(),
+            'block_threshold' => $state->blockThreshold(),
+            'freshness_max_seconds' => $state->freshnessMaxSeconds(),
+            'cooldown_threshold' => $state->cooldownThreshold(),
+            'cooldown_hours' => $state->cooldownHours(),
+            'staleness' => $state->staleness()->value,
+            'sub_signals' => $snapshot === null ? null : $this->signals($snapshot),
+            'timeline' => $this->timeline()->map(fn (MarketRegimeSnapshot $s): array => [
+                't' => $s->computed_at?->toIso8601String(),
+                'score' => (int) $s->bscs_score,
+                'band' => $s->bscs_band,
+                'signals' => $this->signals($s),
+            ])->all(),
         ]);
     }
 
-    /**
-     * Clear an active override before its natural expiry. Same modelLog
-     * audit hook fires on save — operator can see when the early-release
-     * happened.
-     */
-    public function clearOverride(): JsonResponse
+    /** @return array<string, array{value: mixed, fired: bool}> */
+    private function signals(MarketRegimeSnapshot $snapshot): array
     {
-        try {
-            $singleton = Kraite::query()->first();
-            if (! $singleton) {
-                return response()->json(['ok' => false, 'error' => 'Kraite singleton not found.'], 404);
-            }
-
-            $singleton->bscs_override_until = null;
-            $singleton->bscs_override_reason = null;
-            $singleton->save();
-        } catch (Throwable $e) {
-            return response()->json(['ok' => false, 'error' => $e->getMessage(), 'exception' => $e::class], 500);
-        }
-
-        return response()->json(['ok' => true]);
+        return [
+            'vol_expansion' => ['value' => $snapshot->vol_expansion_value, 'fired' => (bool) $snapshot->vol_expansion_fired],
+            'range_blowout' => ['value' => $snapshot->range_blowout_value, 'fired' => (bool) $snapshot->range_blowout_fired],
+            'corr_regime' => ['value' => $snapshot->corr_regime_value, 'fired' => (bool) $snapshot->corr_regime_fired],
+            'rejection_pct' => ['value' => $snapshot->rejection_pct_value, 'fired' => (bool) $snapshot->rejection_pct_fired],
+            'fut_vol' => ['value' => $snapshot->fut_vol_value, 'fired' => (bool) $snapshot->fut_vol_fired],
+        ];
     }
 
     /** @return Collection<int, MarketRegimeSnapshot> */

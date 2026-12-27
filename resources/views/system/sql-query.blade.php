@@ -1,146 +1,5 @@
 <x-app-layout active="sql" :title="'Kraite — SQL'">
-    <script>
-        window.sqlWorkbench = (urls, initialTables) => ({
-            tables: initialTables,
-            tableSearch: '',
-            query: '',
-            results: [],
-            columns: [],
-            filters: {},
-            page: 1,
-            perPage: 10,
-            lastPage: 1,
-            total: 0,
-            duration: null,
-            loading: false,
-            hasRun: false,
-            error: '',
-            requestId: 0,
-
-            init() {
-                this.$nextTick(() => this.$refs.tableSearch.focus());
-            },
-
-            get filteredTables() {
-                const needle = this.tableSearch.trim().toLowerCase();
-
-                if (needle === '') {
-                    return this.tables;
-                }
-
-                return this.tables.filter((table) => table.toLowerCase().includes(needle));
-            },
-
-            runOnlyTable() {
-                if (this.filteredTables.length === 1) {
-                    this.selectTable(this.filteredTables[0]);
-                }
-            },
-
-            selectTable(table) {
-                const escapedTable = table.replaceAll('`', '``');
-                this.query = `SELECT * FROM \`${escapedTable}\` LIMIT 10`;
-                this.execute(true);
-            },
-
-            async execute(resetFilters = true) {
-                if (this.query.trim() === '') {
-                    this.error = 'Write a SELECT statement first.';
-                    this.$refs.editor.focus();
-
-                    return;
-                }
-
-                if (resetFilters) {
-                    this.filters = {};
-                    this.page = 1;
-                    this.columns = [];
-                }
-
-                const activeRequest = ++this.requestId;
-                this.loading = true;
-                this.error = '';
-
-                const response = await hubUiFetch(urls.execute, {
-                    body: {
-                        query: this.query,
-                        page: this.page,
-                        per_page: this.perPage,
-                        filters: this.filters,
-                    },
-                });
-
-                if (activeRequest !== this.requestId) {
-                    return;
-                }
-
-                this.loading = false;
-                this.hasRun = true;
-
-                if (! response.ok) {
-                    this.error = response.data?.error
-                        || response.data?.message
-                        || 'The query could not be executed.';
-
-                    return;
-                }
-
-                const previousColumns = this.columns;
-                this.results = response.data.results;
-                this.columns = response.data.columns.length > 0
-                    ? response.data.columns
-                    : (resetFilters ? [] : previousColumns);
-                this.page = response.data.page;
-                this.perPage = response.data.per_page;
-                this.lastPage = response.data.last_page;
-                this.total = response.data.total;
-                this.duration = response.data.duration;
-
-                const nextFilters = {};
-                for (const column of this.columns) {
-                    nextFilters[column] = this.filters[column] ?? '';
-                }
-                this.filters = nextFilters;
-            },
-
-            applyFilters() {
-                this.page = 1;
-                this.execute(false);
-            },
-
-            clearFilters() {
-                this.filters = Object.fromEntries(this.columns.map((column) => [column, '']));
-                this.page = 1;
-                this.execute(false);
-            },
-
-            goTo(page) {
-                if (this.loading || page < 1 || page > this.lastPage || page === this.page) {
-                    return;
-                }
-
-                this.page = page;
-                this.execute(false);
-            },
-
-            changePageSize() {
-                this.page = 1;
-                this.execute(false);
-            },
-
-            displayValue(value) {
-                if (value === null) {
-                    return 'NULL';
-                }
-
-                if (typeof value === 'object') {
-                    return JSON.stringify(value);
-                }
-
-                return String(value);
-            },
-        });
-    </script>
+    {{-- State and helpers live in resources/js/pages/sql-workbench.js --}}
 
     <div
         x-data="sqlWorkbench(@js([
@@ -232,7 +91,7 @@
 
             <main class="min-w-0 space-y-4">
                 <section class="card card--flat flex items-center gap-3 p-3 bg-[#0b0d10] max-[640px]:gap-2">
-                    <label for="sql-editor" class="inline-flex items-center gap-2 font-sans text-[13px] font-semibold text-fg-1 whitespace-nowrap max-[640px]:sr-only">
+                    <label for="sql-editor" class="inline-flex items-center gap-2 font-sans text-[13px] font-semibold text-slate-200 whitespace-nowrap max-[640px]:sr-only">
                         <x-feathericon-terminal class="w-4 h-4 text-accent" stroke-width="1.75"/>
                         Query
                     </label>
@@ -291,7 +150,7 @@
                         </div>
                     </div>
 
-                    <div x-show="loading" x-cloak class="py-16 px-5 text-center">
+                    <div x-show="loading && columns.length === 0" x-cloak class="py-16 px-5 text-center">
                         <div class="font-mono text-[11px] text-fg-mute animate-pulse">Executing SELECT…</div>
                     </div>
 
@@ -300,7 +159,10 @@
                         <div class="mt-1 font-mono text-[10.5px] text-fg-mute">No columns are available to filter.</div>
                     </div>
 
-                    <div x-show="hasRun && !loading && !error && columns.length > 0" x-cloak>
+                    <div x-show="hasRun && columns.length > 0" x-cloak data-sql-results>
+                        <div x-show="loading || error" role="status" class="px-4 py-2 border-b border-line-soft font-mono text-[10px] text-fg-mute"
+                             x-text="loading ? 'Updating…' : 'The rows below are the last result that loaded.'"></div>
+
                         <div class="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-line-soft bg-surface max-[640px]:items-start max-[640px]:flex-col">
                             <div class="font-mono text-[9.5px] text-fg-mute">
                                 Exact by default · use <span class="text-fg-2">*</span> as wildcard · use <span class="text-fg-2">NULL</span> for empty database values

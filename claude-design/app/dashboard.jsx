@@ -313,7 +313,7 @@ const PositionsSection = ({ paginate, empty }) => {
           {!empty && <Segmented options={['ALL','LONG','SHORT']} value={filter} onChange={setFilterReset}/>}
           <button className="inline-flex items-center gap-[9px] h-[34px] border border-line rounded-control bg-surface px-3 cursor-pointer text-[12.5px] text-fg-2 max-w-[280px] transition-colors duration-fast ease-out hover:border-line-strong max-[640px]:max-w-none max-[640px]:flex-1">
             <span className="w-[7px] h-[7px] rounded-chip bg-green-500 flex-shrink-0"/>
-            <span className="whitespace-nowrap overflow-hidden text-ellipsis">Karine Esnault · Binance</span>
+            <span className="whitespace-nowrap overflow-hidden text-ellipsis">Sample Trader · Binance</span>
             <UIcon name="chevronDown" size={14} style={{ color: 'var(--fg-mute)' }}/>
           </button>
         </div>

@@ -141,52 +141,45 @@ final class YearlyProjectionPlanner
     ): array {
         $milestones = [];
 
+        // Each year compounds on from the previous year end, so no day is
+        // walked twice.
+        $wallet = $currentWallet;
+        $compoundedUntil = $now;
+
         for ($offset = 0; $offset < $years; $offset++) {
-            $milestones[] = $this->milestoneFor($currentWallet, $dailyPct, $now, $offset, $available);
+            $year = $now->year + $offset;
+            $target = $now->setYear($year)->endOfYear();
+            $milestone = [
+                'year' => $year,
+                'label' => $offset === 0 ? 'Until end of year' : $year.' end',
+                'end_date' => $target->toDateString(),
+                'days' => (int) $now->startOfDay()->diffInDays($target->startOfDay()),
+                'end_wallet' => null,
+                'projected_profit' => null,
+                'growth_pct' => null,
+                'multiple' => null,
+            ];
+
+            if ($available && $currentWallet !== null && $wallet !== null && $dailyPct !== null) {
+                $wallet = ProjectionCompounder::compoundWallet(
+                    currentWallet: $wallet,
+                    dailyPct: $dailyPct,
+                    from: $compoundedUntil,
+                    until: $target,
+                );
+                $compoundedUntil = $target;
+                $milestone = array_replace($milestone, $this->gainFrom($currentWallet, $wallet));
+            }
+
+            $milestones[] = $milestone;
         }
 
         return $milestones;
     }
 
-    /**
-     * @return array{year: int, label: string, end_date: string, days: int, end_wallet: ?string, projected_profit: ?string, growth_pct: ?string, multiple: ?string}
-     */
-    private function milestoneFor(
-        ?string $currentWallet,
-        ?string $dailyPct,
-        CarbonImmutable $now,
-        int $offset,
-        bool $available,
-    ): array {
-        $year = $now->year + $offset;
-        $target = $now->setYear($year)->endOfYear();
-        $milestone = [
-            'year' => $year,
-            'label' => $offset === 0 ? 'Until end of year' : $year.' end',
-            'end_date' => $target->toDateString(),
-            'days' => (int) $now->startOfDay()->diffInDays($target->startOfDay()),
-            'end_wallet' => null,
-            'projected_profit' => null,
-            'growth_pct' => null,
-            'multiple' => null,
-        ];
-
-        if (! $available || $currentWallet === null || $dailyPct === null) {
-            return $milestone;
-        }
-
-        return array_replace($milestone, $this->projectionFor($currentWallet, $dailyPct, $now, $target));
-    }
-
     /** @return array{end_wallet: string, projected_profit: string, growth_pct: string, multiple: string} */
-    private function projectionFor(string $currentWallet, string $dailyPct, CarbonImmutable $now, CarbonImmutable $target): array
+    private function gainFrom(string $currentWallet, string $endWallet): array
     {
-        $endWallet = ProjectionCompounder::compoundWallet(
-            currentWallet: $currentWallet,
-            dailyPct: $dailyPct,
-            from: $now,
-            until: $target,
-        );
         $projectedProfit = bcsub($endWallet, $currentWallet, 8);
 
         return [

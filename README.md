@@ -12,34 +12,33 @@
 
 ## About
 
-Kraite Admin is the back-office interface for managing the Kraite trading infrastructure. It provides:
+One Laravel app that serves three surfaces:
 
-- **Exchange Symbol Management** — view, configure, and override trading parameters per symbol
-- **Position Monitoring** — real-time position tracking, P&L, ladder state across all exchanges
-- **Read-only Mobile Dashboard** — trader-owned KPIs, BSCS-adjusted position caps, latest clean close, and open-position lifecycle data
-- **Account Management** — multi-exchange account configuration and balance overview
-- **Backtesting Review** — approve/reject backtesting results, manage symbol eligibility
-- **System Diagnostics** — step dispatcher status, queue health, API error logs
-- **Indicator Overrides** — per-symbol TP/SL, gap percentages, direction overrides
-- **Private Beta Registration** — confirmed users complete onboarding through `/register/{uuid}` with server-side Livewire validation, password strength feedback, exchange/API key capture, and plan selection
+- **Trader product** (admin host): dashboard, exchange accounts, positions, projections, billing and profile.
+- **Sysadmin console** (admin host, `/system/*`): fleet overview, positions, engine, infrastructure, backtesting, settings and read-only SQL.
+- **Mobile API** (api host, `/v1/*`): the trader's phone app, signed in with scoped tokens or passkeys.
+
+It also receives the payment provider's webhook at `/webhooks/payments`. New traders register on the public website and arrive here through `/register-handoff/{token}`.
 
 ## Architecture
 
-Shares the `kraite` database with `ingestion.kraite.com`. All schema changes live in `kraitebot/core` — this repo has no migrations. Built with `brunocfalcao/hub-ui` for the component library and theme system.
+Shares the `kraite` database with the trading engine. Domain tables and seeders live in `kraitebot/core`; this repository only carries the framework tables (users, cache, jobs, passkeys). The interface is built from local Blade components with Tailwind, Alpine and Livewire navigation.
 
-The registration completion flow links back to the public legal pages through `config('kraite.website_url')`, which defaults from `APP_URL` by mapping admin hosts to the public Kraite website.
+The hosts come from `ADMIN_DOMAIN` and `API_DOMAIN`; see `.env.example`. Legal links point to `config('kraite.website_url')`, derived from `APP_URL` when not set.
 
 ## Requirements
 
 - PHP 8.4+
-- Laravel 12
-- Node.js (for frontend build)
-- Shared MySQL access (via Zeus)
+- Laravel 13
+- Node.js (for the frontend build and script tests)
+- MySQL access for the configured environment
+- The path packages listed in `PROJECT.md`, checked out next to this repository
 
 ## Testing
 
-- `php artisan test --compact tests/Feature/RegistrationTest.php` checks the registration flow.
-- `npm run test:e2e -- registration.spec.js` runs the Playwright browser workflow against the deterministic `.env.testing` setup.
+- `composer test` runs the tests affected by your changes; `composer test:full` runs all of them.
+- `npm run test:js` runs the page script tests.
+- `npm run test:e2e` runs the Playwright browser flows against the `.env.testing` setup.
 
 ## Disclaimer
 

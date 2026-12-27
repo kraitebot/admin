@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 use App\Models\User;
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Redis\Connections\Connection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Schema;
+use Tests\Support\CoreSchema;
 
 /**
  * The fleet-overview dashboard serves one payload (page seed + 15s poll) that
@@ -25,6 +25,7 @@ afterEach(function (): void {
     Schema::dropIfExists('wallet_transactions');
     Schema::dropIfExists('servers');
     Schema::dropIfExists('accounts');
+    Schema::dropIfExists('positions');
 });
 
 it('gates the overview data feed to sysadmins', function (): void {
@@ -46,12 +47,7 @@ it('serves real trader counts and degrades every core-owned section to its place
     // The suite runs without core migrations, so the accounts table the
     // traders KPI joins against is created inline like the other core-owned
     // sources stubbed in this file.
-    Schema::create('accounts', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('user_id');
-        $table->boolean('is_active')->default(false);
-        $table->timestamps();
-    });
+    CoreSchema::create('accounts');
     DB::table('accounts')->insert([
         ['user_id' => $connectedTrader->id, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()],
         ['user_id' => $inactiveTrader->id, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()],
@@ -74,27 +70,20 @@ it('serves real trader counts and degrades every core-owned section to its place
     $response->assertJsonPath('kpis.tradeable.total', null)
         ->assertJsonPath('kpis.tradeable.exchanges', [])
         ->assertJsonPath('kpis.capital.aum', null)
-        ->assertJsonPath('kpis.capital.accounts', 0)
+        ->assertJsonPath('kpis.capital.accounts', null)
         ->assertJsonPath('kpis.throughput.fleets', [])
         ->assertJsonPath('kpis.open_positions', null)
         ->assertJsonPath('regime.band', null)
         ->assertJsonPath('regime.posture', 'No signal yet')
-        ->assertJsonPath('deploy.version', null)
-        ->assertJsonPath('deploy.in_sync', null)
         ->assertJsonPath('revenue.mrr', null)
-        ->assertJsonPath('venues', [])
+        ->assertJsonPath('venues', null)
         ->assertJsonPath('incidents', [])
-        ->assertJsonPath('fleet', []);
+        ->assertJsonPath('fleet', null)
+        ->assertJsonPath('deploy', null);
 });
 
-it('reports the live BSCS band, posture, sparkline, and override audit fields', function (): void {
-    Schema::create('market_regime_snapshots', function (Blueprint $table): void {
-        $table->id();
-        $table->dateTime('computed_at');
-        $table->unsignedTinyInteger('bscs_score');
-        $table->string('bscs_band', 16);
-        $table->timestamps();
-    });
+it('reports the live BSCS band, posture and sparkline, with no manual override', function (): void {
+    CoreSchema::create('market_regime_snapshots');
 
     DB::table('market_regime_snapshots')->insert([
         ['computed_at' => now()->subHour(), 'bscs_score' => 55, 'bscs_band' => 'elevated', 'created_at' => now(), 'updated_at' => now()],
@@ -105,7 +94,6 @@ it('reports the live BSCS band, posture, sparkline, and override audit fields', 
         'bscs_score' => 67,
         'bscs_band' => 'fragile',
         'bscs_synced_at' => now(),
-        'bscs_override_reason' => 'Exchange-side IP fix in flight',
     ]);
 
     $admin = User::factory()->create(['is_admin' => true, 'email' => 'ovw-regime@kraite.test']);
@@ -118,7 +106,8 @@ it('reports the live BSCS band, posture, sparkline, and override audit fields', 
         ->assertJsonPath('regime.band', 'fragile')
         ->assertJsonPath('regime.is_stale', false)
         ->assertJsonPath('regime.posture', 'Margin slice reduced on new opens')
-        ->assertJsonPath('regime.override_reason', 'Exchange-side IP fix in flight')
+        ->assertJsonMissingPath('regime.override_reason')
+        ->assertJsonPath('regime.unavailable', false)
         // Sparkline is chronological: the older elevated point precedes the
         // fragile head.
         ->assertJsonPath('regime.sparkline.0.score', 55)
@@ -127,23 +116,7 @@ it('reports the live BSCS band, posture, sparkline, and override audit fields', 
 });
 
 it('computes revenue from unpaused subscribers and only today\'s confirmed top-ups', function (): void {
-    Schema::create('subscriptions', function (Blueprint $table): void {
-        $table->id();
-        $table->string('name');
-        $table->decimal('monthly_rate_usdt', 12, 4);
-    });
-    Schema::create('wallet_transactions', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('user_id');
-        $table->string('type', 32);
-        $table->decimal('amount_usdt', 14, 4);
-        $table->timestamp('created_at')->nullable();
-    });
-    Schema::table('users', function (Blueprint $table): void {
-        $table->unsignedBigInteger('subscription_id')->nullable();
-        $table->timestamp('subscription_paused_at')->nullable();
-        $table->decimal('wallet_balance_usdt', 14, 4)->default(0);
-    });
+    CoreSchema::create('subscriptions', 'wallet_transactions');
 
     $proId = DB::table('subscriptions')->insertGetId(['name' => 'Pro', 'monthly_rate_usdt' => 100]);
     $liteId = DB::table('subscriptions')->insertGetId(['name' => 'Lite', 'monthly_rate_usdt' => 50]);
@@ -176,12 +149,7 @@ it('computes revenue from unpaused subscribers and only today\'s confirmed top-u
 });
 
 it('derives deploy rollout drift from the versions the fleet heartbeat reports', function (): void {
-    Schema::create('servers', function (Blueprint $table): void {
-        $table->id();
-        $table->string('hostname');
-        $table->string('ip_address')->nullable();
-        $table->string('type')->nullable();
-    });
+    CoreSchema::create('servers');
     DB::table('servers')->insert([
         ['hostname' => 'eos', 'ip_address' => '10.0.0.4', 'type' => 'worker'],
         ['hostname' => 'iris', 'ip_address' => '10.0.0.5', 'type' => 'worker'],
@@ -234,10 +202,9 @@ it('renders the overview page for admins with the live state seeded', function (
 
     $response->assertSee('Fleet overview', false);
     $response->assertSee('systemDash(', false);
-    // The poll + override endpoints are bootstrapped in (@js escapes slashes).
+    // The poll endpoint is bootstrapped in (@js escapes slashes).
     $response->assertSee('dashboard\/data', false);
-    $response->assertSee('bscs\/override\/engage', false);
-    $response->assertSee('bscs\/override\/clear', false);
+    $response->assertDontSee('override', false);
 });
 
 it('renders explicit fleet issues and keeps service tooltips above adjacent panels', function (): void {
@@ -248,7 +215,63 @@ it('renders explicit fleet issues and keeps service tooltips above adjacent pane
         ->assertSuccessful();
 
     $response->assertSee('serverIssues(node)', false);
-    $response->assertSee('Service ${unit.name} is ${unit.state}', false);
+    $response->assertSee('unitList(node.units)', false);
     $response->assertSee('card card--flat !overflow-visible relative z-20', false);
     $response->assertSee('z-50 hidden group-hover:block', false);
+});
+
+it('does not count a trader whose only account was deleted while active', function (): void {
+    CoreSchema::create('accounts');
+    $gone = User::factory()->create(['is_admin' => false]);
+    $here = User::factory()->create(['is_admin' => false]);
+    DB::table('accounts')->insert([
+        ['user_id' => $gone->id, 'is_active' => true, 'deleted_at' => now()],
+        ['user_id' => $here->id, 'is_active' => true, 'deleted_at' => null],
+    ]);
+
+    $this->actingAs(User::factory()->create(['is_admin' => true]))
+        ->get('https://admin.kraite.test/system/dashboard/data')
+        ->assertSuccessful()
+        ->assertJsonPath('kpis.traders.count', 1);
+});
+
+it('colours each event by the stored severity of its type and keeps recoveries green', function (): void {
+    $types = [
+        'server_ip_banned' => ['critical', 'bad'],
+        'server_account_blocked' => ['critical', 'bad'],
+        'position_drift_detected' => ['high', 'warn'],
+        'price_data_stale' => ['medium', 'warn'],
+        'token_delisting' => ['info', 'mute'],
+        'user_data_quiet' => ['low', 'mute'],
+        'market_regime_recovered' => ['high', 'good'],
+        'websocket_reconnect_storm' => [null, 'warn'],
+    ];
+    foreach ($types as $canonical => [$severity]) {
+        DB::table('notifications')->insert(['canonical' => $canonical, 'title' => $canonical, 'default_severity' => $severity]);
+        DB::table('notification_logs')->insert([
+            'uuid' => (string) str()->uuid(), 'canonical' => $canonical, 'channel' => 'mail', 'recipient' => 'ops@example.test',
+            'sent_at' => gmdate('Y-m-d H:i:s'), 'created_at' => gmdate('Y-m-d H:i:s', time() - 7200),
+        ]);
+    }
+
+    $events = $this->actingAs(User::factory()->create(['is_admin' => true]))
+        ->get('https://admin.kraite.test/system/dashboard/data')
+        ->assertSuccessful()
+        ->json('incidents');
+
+    expect($events)->toHaveCount(8);
+    $bySeverity = collect($events)->pluck('severity', 'title');
+    foreach ($types as $canonical => [, $expected]) {
+        expect($bySeverity[ucfirst(str_replace('_', ' ', $canonical))])->toBe($expected, $canonical);
+    }
+    expect($events[0]['age'])->toBe('2h');
+});
+
+it('marks the events panel as unavailable instead of empty when it cannot be read', function (): void {
+    Schema::dropIfExists('notification_logs');
+
+    $this->actingAs(User::factory()->create(['is_admin' => true]))
+        ->get('https://admin.kraite.test/system/dashboard/data')
+        ->assertSuccessful()
+        ->assertJsonPath('incidents', null);
 });

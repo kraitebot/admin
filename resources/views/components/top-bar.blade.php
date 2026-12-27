@@ -15,15 +15,10 @@
     $dayBasis = \Kraite\Core\Support\Financial\ReportingDay::forUser($user);
     $dayBasisMinutes = $dayBasis->offsetMinutes;
     $dayBasisLabel = $dayBasis->label();
-    $userInitials = collect(explode(' ', trim($userName)))
-        ->filter()
-        ->map(fn ($w) => mb_strtoupper(mb_substr($w, 0, 1)))
-        ->take(2)
-        ->implode('') ?: '?';
+    $userInitials = \App\Support\Initials::of($userName);
 @endphp
 <header class="h-14 flex-shrink-0 bg-[#07090b] flex items-center gap-4 px-5 z-20 max-[640px]:px-3 max-[640px]:gap-2"
-        x-data="{ now: '', basisMinutes: {{ (int) ($dayBasisMinutes ?? 0) }}, tick() { const d = new Date(Date.now() + this.basisMinutes * 60000); const pad = n => String(n).padStart(2,'0'); this.now = pad(d.getUTCHours())+':'+pad(d.getUTCMinutes())+':'+pad(d.getUTCSeconds()); } }"
-        x-init="tick(); setInterval(() => tick(), 1000)">
+        x-data="{ now: '', basisMinutes: {{ (int) ($dayBasisMinutes ?? 0) }}, tick() { const d = new Date(Date.now() + this.basisMinutes * 60000); const pad = n => String(n).padStart(2,'0'); this.now = pad(d.getUTCHours())+':'+pad(d.getUTCMinutes())+':'+pad(d.getUTCSeconds()); }, init() { this.tick(); clearInterval(this.$el.kraiteClock); this.$el.kraiteClock = setInterval(() => this.tick(), 1000); }, destroy() { clearInterval(this.$el.kraiteClock); } }">
     {{-- Phone-only hamburger — opens the nav drawer (the vertical rail is
          hidden ≤640px). --}}
     <button type="button" title="Menu"
@@ -54,23 +49,22 @@
     <div class="w-px h-6 bg-ink-3"></div>
 
     <button type="button" class="{{ $iconBtn }}"
-            @click="contentDark = !contentDark"
-            :title="contentDark ? 'Switch content to light' : 'Switch content to dark'">
-        <template x-if="contentDark"><x-feathericon-sun class="w-[18px] h-[18px]" stroke-width="1.75"/></template>
-        <template x-if="!contentDark"><x-feathericon-moon class="w-[18px] h-[18px]" stroke-width="1.75"/></template>
+            @click="$store.theme.toggle()"
+            :title="$store.theme.contentDark ? 'Switch content to light' : 'Switch content to dark'">
+        <template x-if="$store.theme.contentDark"><x-feathericon-sun class="w-[18px] h-[18px]" stroke-width="1.75"/></template>
+        <template x-if="!$store.theme.contentDark"><x-feathericon-moon class="w-[18px] h-[18px]" stroke-width="1.75"/></template>
     </button>
 
     <div class="w-px h-6 bg-ink-3"></div>
 
-    <button type="button" class="flex items-center gap-[9px] bg-transparent border border-transparent rounded-control py-[5px] pr-2 pl-[6px] cursor-pointer transition-colors duration-fast ease-out hover:bg-ink-1">
+    <div class="flex items-center gap-[9px] border border-transparent py-[5px] pr-2 pl-[6px]">
         <span class="w-[30px] h-[30px] rounded-full text-accent font-mono font-bold text-[12px] flex items-center justify-center"
               style="background: color-mix(in srgb, var(--accent) 18%, transparent)">{{ $userInitials }}</span>
         <span class="flex flex-col leading-[1.15] text-left max-[820px]:hidden">
             <span class="text-[12.5px] font-semibold text-ink-9">{{ $userName }}</span>
             <span class="font-mono text-[10px] text-ink-6 tracking-[0.04em]">{{ $userRole }}</span>
         </span>
-        <x-feathericon-chevron-down class="w-[14px] h-[14px] text-ink-6" stroke-width="1.75"/>
-    </button>
+    </div>
 
     <form method="POST" action="{{ route('logout') }}" class="contents">
         @csrf

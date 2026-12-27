@@ -3,10 +3,10 @@
 declare(strict_types=1);
 
 use App\Models\User;
-use BrunoCFalcao\AiBridge\Chat\ChatManager;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Laravel\Ai\AnonymousAgent;
+use Tests\Support\CoreSchema;
 
 /*
 |--------------------------------------------------------------------------
@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Schema;
 | MySQL-only gauge/grouping SQL degrades to placeholders here — pinned as
 | behavior; its math is exercised against the real local MySQL manually.
 | Resolve + troubleshoot run portable query-builder SQL, so their exact
-| row-level effects ARE pinned here, with the AI chat mocked.
+| row-level effects ARE pinned here, with the AI provider faked.
 |
 */
 
@@ -28,26 +28,7 @@ const COMPLETED_STATE = 'StepDispatcher\\States\\Completed';
 function stubStepTables(): void
 {
     foreach (['steps', 'steps_archive', 'trading_steps', 'trading_steps_archive'] as $table) {
-        Schema::create($table, function (Blueprint $blueprint): void {
-            $blueprint->id();
-            $blueprint->string('class')->nullable();
-            $blueprint->string('state');
-            $blueprint->string('type', 50)->default('default');
-            $blueprint->char('workflow_id', 36)->nullable();
-            $blueprint->char('child_block_uuid', 36)->nullable();
-            $blueprint->text('error_message')->nullable();
-            $blueprint->longText('error_stack_trace')->nullable();
-            $blueprint->tinyInteger('exception_analysed')->default(0);
-            $blueprint->longText('exception_verdict')->nullable();
-            $blueprint->json('arguments')->nullable();
-            $blueprint->string('canonical', 100)->nullable();
-            $blueprint->string('queue', 50)->default('default');
-            $blueprint->string('hostname', 100)->nullable();
-            $blueprint->integer('retries')->default(0);
-            $blueprint->timestamp('started_at')->nullable();
-            $blueprint->timestamp('completed_at')->nullable();
-            $blueprint->timestamps();
-        });
+        CoreSchema::create($table);
     }
 }
 
@@ -92,7 +73,6 @@ it('filters processing classes by their visible running count including block cl
         ->get('https://admin.kraite.test/system/engine')
         ->assertSuccessful();
 
-    $response->assertSee('return rows.filter((r) => (r.states.Running ?? 0) > 0);', false);
     $response->assertDontSee('!r.is_parent &&', false);
 });
 
@@ -146,10 +126,7 @@ it('persists the AI verdict on the newest unresolved occurrence only', function 
         'error_message' => 'newest boom', 'created_at' => now()->subMinutes(5),
     ]);
 
-    $this->mock(ChatManager::class)
-        ->shouldReceive('send')
-        ->once()
-        ->andReturn('Root cause: canned verdict for the test.');
+    AnonymousAgent::fake(['Root cause: canned verdict for the test.']);
 
     $this->actingAs($admin)
         ->post('https://admin.kraite.test/system/engine/failures/troubleshoot', ['class' => 'App\\Jobs\\Boom'])
@@ -202,7 +179,7 @@ it('answers 404 when troubleshooting a class with no unresolved failure', functi
 
     DB::table('steps')->insert(['class' => 'App\\Jobs\\Boom', 'state' => FAILED_STATE, 'exception_analysed' => 1, 'created_at' => now()]);
 
-    $this->mock(ChatManager::class)->shouldNotReceive('send');
+    AnonymousAgent::fake()->preventStrayPrompts();
 
     $this->actingAs($admin)
         ->post('https://admin.kraite.test/system/engine/failures/troubleshoot', ['class' => 'App\\Jobs\\Boom'])

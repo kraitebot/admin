@@ -4,52 +4,15 @@ declare(strict_types=1);
 
 use App\Models\User;
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\CoreSchema;
 
 beforeEach(function (): void {
     $this->travelTo(CarbonImmutable::parse('2026-07-24 12:00:00'));
 
-    Schema::create('personal_access_tokens', function (Blueprint $table): void {
-        $table->id();
-        $table->morphs('tokenable');
-        $table->text('name');
-        $table->string('token', 64)->unique();
-        $table->text('abilities')->nullable();
-        $table->timestamp('last_used_at')->nullable();
-        $table->timestamp('expires_at')->nullable()->index();
-        $table->timestamps();
-    });
-    Schema::create('api_systems', function (Blueprint $table): void {
-        $table->id();
-        $table->string('name');
-    });
-    Schema::create('accounts', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('user_id');
-        $table->unsignedBigInteger('api_system_id');
-        $table->string('name');
-        $table->boolean('is_active')->default(false);
-        $table->boolean('can_trade')->default(false);
-        $table->timestamps();
-        $table->softDeletes();
-    });
-    Schema::create('positions', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->string('status');
-        $table->decimal('pnl', 20, 8)->nullable();
-        $table->dateTime('closed_at')->nullable();
-        $table->timestamps();
-    });
-    Schema::create('account_balance_history', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->decimal('total_wallet_balance', 20, 8);
-        $table->timestamps();
-    });
+    CoreSchema::create('api_systems', 'accounts', 'positions', 'account_balance_history');
 });
 
 afterEach(function (): void {

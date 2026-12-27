@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-use App\Http\Controllers\DashboardController;
-use Illuminate\Database\Schema\Blueprint;
+use App\Services\Dashboard\DashboardPayload;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Kraite\Core\Models\Account;
+use Tests\Support\CoreSchema;
 
 /**
  * The trader dashboard's "Open positions" heading states how many positions are
@@ -15,12 +15,7 @@ use Kraite\Core\Models\Account;
  * same value.
  */
 beforeEach(function (): void {
-    Schema::create('positions', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->string('status');
-        $table->dateTime('closed_at')->nullable();
-    });
+    CoreSchema::create('positions');
 });
 
 afterEach(function (): void {
@@ -32,9 +27,7 @@ function lastClosedFor(int $accountId): ?string
     $account = new Account;
     $account->id = $accountId;
 
-    $method = new ReflectionMethod(DashboardController::class, 'lastPositionClosedAt');
-
-    return $method->invoke(new DashboardController, $account);
+    return app(DashboardPayload::class)->lastPositionClosedAt($account);
 }
 
 it('reports the most recent close on the account', function (): void {
@@ -62,21 +55,4 @@ it('ignores a closed position that never recorded when it closed', function (): 
     ]);
 
     expect(lastClosedFor(7))->toBeNull();
-});
-
-it('serves the last close on the browser payload, not only the mobile one', function (): void {
-    $controller = file_get_contents(app_path('Http/Controllers/DashboardController.php'));
-    $webPayload = substr($controller, (int) strpos($controller, 'private function payload('), 900);
-
-    expect($webPayload)->toContain("'last_position_closed_at' => \$this->lastPositionClosedAt(\$account)");
-});
-
-it('heads the open positions list with the active count and the last close', function (): void {
-    $view = file_get_contents(resource_path('views/dashboard.blade.php'));
-
-    expect($view)
-        ->toContain('const closedAt = this.d?.last_position_closed_at;')
-        ->toContain('` · Last closed ${closed}`')
-        ->toContain('return `${total} active position${total === 1 ? \'\' : \'s\'}${closedSuffix}`;')
-        ->not->toContain('max ${per} per page');
 });

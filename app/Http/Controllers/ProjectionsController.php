@@ -4,23 +4,23 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
-use App\Services\YearlyProjectionPlanner;
+use App\Support\Accounts\ConnectivityDrafts;
+use App\Http\Requests\ProjectionMonthRequest;
+use App\Services\ProjectionsPresenter;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\View\View;
 use Kraite\Core\Models\Account;
 use Kraite\Core\Models\Position;
-use Kraite\Core\Support\Financial\AccountFinancials;
-use Kraite\Core\Support\Financial\FleetFinancials;
-use Kraite\Core\Support\Financial\Window;
+use Kraite\Core\Support\Financial\ReportingDay;
 
 final class ProjectionsController extends Controller
 {
     public function index(): View
     {
         $accounts = Account::with(['apiSystem', 'user'])
+            ->tap(ConnectivityDrafts::exclude(...))
             ->where('user_id', Auth::id())
             ->orderBy('user_id')
             ->orderBy('name')
@@ -60,19 +60,19 @@ final class ProjectionsController extends Controller
      *                    paints past vs future cells against an authoritative
      *                    boundary instead of the browser's clock.
      */
-    public function data(Request $request): JsonResponse
+    public function data(ProjectionMonthRequest $request, ProjectionsPresenter $presenter): JsonResponse
     {
-        $request->validate([
-            'account_id' => ['required', 'integer'],
-            'year' => ['required', 'integer', 'min:2000', 'max:2100'],
-            'month' => ['required', 'integer', 'min:1', 'max:12'],
-        ]);
+        $account = Account::query()
+            ->where('id', $request->validated('account_id'))
+            ->where('user_id', Auth::id())
+            ->firstOrFail();
 
-        return $this->calendarResponse(
-            $this->accountFor($request),
-            (int) $request->input('year'),
-            (int) $request->input('month'),
-        );
+        return response()->json($presenter->calendar(
+            $account,
+            (int) $request->validated('year'),
+            (int) $request->validated('month'),
+            CarbonImmutable::now(),
+        ));
     }
 
     public function yearly(): View
@@ -82,89 +82,23 @@ final class ProjectionsController extends Controller
         ]);
     }
 
-    public function yearlyData(YearlyProjectionPlanner $planner): JsonResponse
+    public function yearlyData(ProjectionsPresenter $presenter): JsonResponse
     {
         // `incomes_synced_from` comes along deliberately: the financial engine
         // reads it off the account to decide whether a window can be built
         // from the exchange income ledger, and an account hydrated without it
         // would quietly fall back to close-day figures.
         $accounts = Account::query()
+            ->tap(ConnectivityDrafts::exclude(...))
             ->where('user_id', Auth::id())
             ->get(['id', 'incomes_synced_from']);
-        $now = CarbonImmutable::now();
-        $financials = new FleetFinancials($accounts);
-        $scenarios = $financials->scenarios(Window::thisMonth($now));
-        $currentWallet = $financials->totalCurrentWallet();
 
-        return response()->json([
-            'account_count' => $financials->count(),
-            'current_wallet' => $currentWallet,
-            'days_observed' => $scenarios['days_observed'],
-            'today' => $now->toDateString(),
-            'outlook' => $planner->plan(
-                currentWallet: $currentWallet,
-                scenarios: $scenarios,
-                now: $now,
-            ),
-        ]);
-    }
-
-    private function accountFor(Request $request): Account
-    {
-        return Account::query()
-            ->where('id', $request->input('account_id'))
-            ->where('user_id', Auth::id())
-            ->firstOrFail();
-    }
-
-    private function calendarResponse(Account $account, int $year, int $month): JsonResponse
-    {
-        $now = CarbonImmutable::now();
-        $financials = new AccountFinancials($account);
-
-        // Calendar days, the month's edges and "today" all follow the day
-        // basis the trader's exchange uses, so a close at 22:30 UTC lands on
-        // the same square here as it does on their exchange statement.
-        $dayBasis = $financials->reportingDay();
-        // Midday, not midnight: a trader west of UTC would see 00:00 on the
-        // 1st shifted back into the previous month, and the whole calendar
-        // would silently render the wrong month.
-        $monthWindow = Window::thisMonth(CarbonImmutable::create($year, $month, 1, 12), $dayBasis);
-        $currentMonthWindow = Window::thisMonth($now, $dayBasis);
-
-        $investmentBasis = $financials->investmentBasis();
-
-        return response()->json([
-            'account_id' => $account->id,
-            'year' => $year,
-            'month' => $month,
-            'actuals' => $this->normalizeRevenues($financials->dailyRevenues($monthWindow)),
-            'current_wallet' => $investmentBasis['current_wallet'],
-            'month_start_wallet' => $financials->startWallet($monthWindow),
-            'realized_roi_pct' => $financials->realizedRoiPct($monthWindow),
-            'scenarios' => $this->normalizeScenarios($financials->scenarios($currentMonthWindow)),
-            'investment_basis' => $this->investmentBasisPayload($investmentBasis),
-            'today' => $dayBasis->dateOf($now),
-            'utc_offset_minutes' => $dayBasis->offsetMinutes,
-            'day_basis_label' => $dayBasis->label(),
-        ]);
-    }
-
-    /**
-     * @param  array{amount: ?string, current_wallet: ?string, known_realized_pnl: string, tracking_started_at: ?string, tracking_ended_at: ?string, closed_positions: int, missing_pnl_positions: int, is_complete: bool}  $basis
-     * @return array{amount: ?string, known_realized_pnl: ?string, tracking_started_at: ?string, tracking_ended_at: ?string, closed_positions: int, missing_pnl_positions: int, is_complete: bool}
-     */
-    private function investmentBasisPayload(array $basis): array
-    {
-        return [
-            'amount' => $this->normalizeMoney($basis['amount']),
-            'known_realized_pnl' => $this->normalizeMoney($basis['known_realized_pnl']),
-            'tracking_started_at' => $basis['tracking_started_at'],
-            'tracking_ended_at' => $basis['tracking_ended_at'],
-            'closed_positions' => $basis['closed_positions'],
-            'missing_pnl_positions' => $basis['missing_pnl_positions'],
-            'is_complete' => $basis['is_complete'],
-        ];
+        return response()->json($presenter->yearly(
+            $accounts,
+            ReportingDay::forUser(Auth::user()),
+            CarbonImmutable::now(),
+            years: 5,
+        ));
     }
 
     private function hasNoPositions(): bool
@@ -175,51 +109,5 @@ final class ProjectionsController extends Controller
                 Account::where('user_id', Auth::id())->select('id'),
             )
             ->exists(), false);
-    }
-
-    /**
-     * Convert the bcmath-scaled deltas returned by AccountFinancials
-     * into the 4-decimal strings the existing frontend expects.
-     *
-     * @param  array<string, string>  $rev
-     * @return array<string, string>
-     */
-    private function normalizeRevenues(array $rev): array
-    {
-        $out = [];
-        foreach ($rev as $day => $delta) {
-            $out[$day] = number_format((float) $delta, 4, '.', '');
-        }
-
-        return $out;
-    }
-
-    private function normalizeMoney(?string $value): ?string
-    {
-        return $value === null ? null : number_format((float) $value, 4, '.', '');
-    }
-
-    /**
-     * Match the legacy payload shape consumed by `projectionsPage()`
-     * Alpine state — 6-decimal pct strings + a `days_with_revenue`
-     * companion count. AccountFinancials only emits the worst/best/mid
-     * trio, so derive the revenue-day count locally.
-     *
-     * @param  array{pessimistic_pct: ?string, neutral_pct: ?string, optimistic_pct: ?string, days_observed: int}  $scenarios
-     * @return array<string, string|int|null>
-     */
-    private function normalizeScenarios(array $scenarios): array
-    {
-        $fmt = static function (?string $v): ?string {
-            return $v === null ? null : number_format((float) $v, 6, '.', '');
-        };
-
-        return [
-            'pessimistic_pct' => $fmt($scenarios['pessimistic_pct']),
-            'neutral_pct' => $fmt($scenarios['neutral_pct']),
-            'optimistic_pct' => $fmt($scenarios['optimistic_pct']),
-            'days_observed' => $scenarios['days_observed'],
-            'days_with_revenue' => $scenarios['days_observed'],
-        ];
     }
 }

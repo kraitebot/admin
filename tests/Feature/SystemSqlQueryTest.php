@@ -72,13 +72,6 @@ it('renders the focused table picker, editor, and filters for admins', function 
         ->and($editor->nodeName)->toBe('input');
 });
 
-it('returns the current table names', function (): void {
-    $this->actingAs($this->admin)
-        ->getJson(SQL_WORKBENCH_URL.'/tables')
-        ->assertSuccessful()
-        ->assertJsonPath('tables', fn (array $tables): bool => in_array('sql_inspection_records', $tables, true));
-});
-
 it('discovers tables only from the current database schema', function (): void {
     Schema::shouldReceive('getCurrentSchemaName')
         ->once()
@@ -88,11 +81,9 @@ it('discovers tables only from the current database schema', function (): void {
         ->withArgs(fn (string $schema, bool $schemaQualified): bool => $schema === 'kraite' && ! $schemaQualified)
         ->andReturn(['accounts', 'users']);
 
-    $response = app(SqlQueryController::class)->tables();
+    $view = app(SqlQueryController::class)->index();
 
-    expect($response->getData(true))->toBe([
-        'tables' => ['accounts', 'users'],
-    ]);
+    expect($view->getData()['tables'])->toBe(['accounts', 'users']);
 });
 
 it('paginates SELECT results', function (): void {

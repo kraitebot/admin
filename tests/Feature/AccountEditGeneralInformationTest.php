@@ -28,15 +28,15 @@ it('explains every trading setting and renders the leverage heading correctly', 
         'connectivityServers' => [],
         'isAdmin' => false,
     ])->render();
-    $javascript = file_get_contents(resource_path('js/app.js'));
 
     expect($html)
         ->toContain('x-text="tradingHelper()"')
         ->toContain('Open positions keep running')
         ->toContain('Stop opening new positions')
         ->toContain('Subscription inactive')
-        ->toContain("@click=\"cfg.pq = 'USDC'; open = false\"")
-        ->toContain("@click=\"cfg.tq = 'USDC'; open = false\"")
+        // Both Bitget quotes reach the pickers, which fill from the card's list.
+        ->toContain('\u0022quotes\u0022:[\u0022USDT\u0022,\u0022USDC\u0022]')
+        ->toContain('x-for="option in quoteOptions()"')
         ->toContain('quotesLocked()')
         ->toContain('Closes a position after the price moves this percentage in your favor.')
         ->toContain('Closes a position after the price moves this percentage against you, limiting the loss.')
@@ -49,16 +49,8 @@ it('explains every trading setting and renders the leverage heading correctly', 
         ->toContain('Leverage &amp; margin')
         ->not->toContain('Leverage &amp;amp; margin');
 
-    expect($javascript)
-        ->toContain('Bot will continue managing open positions but will not open new ones.')
-        ->toContain("return this.testedMode === 'replacement' ? 'Save connection' : 'Apply connection result';")
-        ->toContain('quotesLocked()')
-        ->toContain('Turn off Can trade to change this quote.');
-
-    $dashboard = file_get_contents(resource_path('views/dashboard.blade.php'));
-    expect($dashboard)
-        ->toContain('account()?.is_trading')
-        ->toContain('a.is_trading')
-        ->not->toContain('account()?.can_trade')
-        ->not->toContain('a.can_trade');
+    // The trading switch posts to the endpoint that stops new positions at once.
+    expect(str_replace('\\', '', $html))->toContain('accounts/trading/disable')
+        // The switch shows the form value, not the saved trading state.
+        ->and($html)->toContain('requestCanTradeToggle()')->toContain('cfg.canTrade');
 });

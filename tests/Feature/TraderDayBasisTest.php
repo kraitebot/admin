@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 use App\Models\User;
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Kraite\Core\Models\Account;
@@ -12,6 +11,7 @@ use Kraite\Core\Support\Financial\AccountFinancials;
 use Kraite\Core\Support\Financial\FleetFinancials;
 use Kraite\Core\Support\Financial\ReportingDay;
 use Kraite\Core\Support\Financial\Window;
+use Tests\Support\CoreSchema;
 
 /**
  * Bruno's Binance account resets its day at UTC+2 (2026-07-29), so at 23:38
@@ -25,20 +25,7 @@ use Kraite\Core\Support\Financial\Window;
 beforeEach(function (): void {
     $this->travelTo(CarbonImmutable::parse('2026-07-28 23:38:00'));
 
-    Schema::create('positions', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->string('status');
-        $table->decimal('pnl', 20, 8)->nullable();
-        $table->decimal('profit_percentage', 8, 3)->nullable();
-        $table->timestamp('closed_at')->nullable();
-    });
-    Schema::create('account_balance_history', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->decimal('total_wallet_balance', 20, 8)->nullable();
-        $table->timestamps();
-    });
+    CoreSchema::create('positions', 'account_balance_history');
 });
 
 afterEach(function (): void {

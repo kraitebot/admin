@@ -3,10 +3,10 @@
 declare(strict_types=1);
 
 use App\Models\User;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Kraite\Core\Models\Account;
+use Tests\Support\CoreSchema;
 
 /**
  * The accounts/positions comparator must read the ENGINE'S exchange
@@ -17,75 +17,7 @@ use Kraite\Core\Models\Account;
  * and the honest degraded states.
  */
 beforeEach(function (): void {
-    Schema::create('api_systems', function (Blueprint $t): void {
-        $t->id();
-        $t->string('name')->nullable();
-        $t->string('canonical')->nullable();
-    });
-    Schema::create('accounts', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('user_id');
-        $t->unsignedBigInteger('api_system_id');
-        $t->string('name')->nullable();
-        $t->string('margin_mode')->nullable();
-        $t->boolean('can_trade')->default(true);
-        $t->timestamps();
-        $t->softDeletes();
-    });
-    Schema::create('symbols', function (Blueprint $t): void {
-        $t->id();
-        $t->string('token')->nullable();
-        $t->string('name')->nullable();
-        $t->string('image_url')->nullable();
-    });
-    Schema::create('exchange_symbols', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('symbol_id')->nullable();
-        $t->string('token')->nullable();
-        $t->decimal('mark_price', 20, 8)->nullable();
-        $t->unsignedTinyInteger('price_precision')->default(2);
-        $t->decimal('tick_size', 20, 8)->nullable();
-    });
-    Schema::create('exchange_symbol_prices', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('exchange_symbol_id');
-        $t->decimal('price', 20, 8)->nullable();
-        $t->timestamps();
-    });
-    Schema::create('positions', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('account_id');
-        $t->unsignedBigInteger('exchange_symbol_id')->nullable();
-        $t->string('parsed_trading_pair')->nullable();
-        $t->string('direction');
-        $t->string('status');
-        $t->decimal('quantity', 20, 8)->nullable();
-        $t->decimal('opening_price', 20, 8)->nullable();
-        $t->decimal('margin', 20, 8)->nullable();
-        $t->unsignedTinyInteger('leverage')->nullable();
-        $t->timestamp('opened_at')->nullable();
-        $t->timestamps();
-    });
-    Schema::create('orders', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('position_id');
-        $t->string('type');
-        $t->string('status');
-        $t->string('side')->nullable();
-        $t->string('client_order_id')->nullable();
-        $t->string('exchange_order_id')->nullable();
-        $t->decimal('quantity', 20, 8)->nullable();
-        $t->decimal('price', 20, 8)->nullable();
-        $t->timestamps();
-    });
-    Schema::create('api_snapshots', function (Blueprint $t): void {
-        $t->id();
-        $t->string('responsable_type');
-        $t->unsignedBigInteger('responsable_id');
-        $t->string('canonical');
-        $t->longText('api_response')->nullable();
-        $t->timestamps();
-    });
+    CoreSchema::create('api_systems', 'accounts', 'symbols', 'exchange_symbols', 'exchange_symbol_prices', 'positions', 'orders', 'api_snapshots');
 });
 
 afterEach(function (): void {

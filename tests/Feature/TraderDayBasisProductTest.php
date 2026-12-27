@@ -2,14 +2,14 @@
 
 declare(strict_types=1);
 
-use App\Http\Controllers\DashboardController;
+use App\Services\Dashboard\AccountKpis;
 use App\Models\User;
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Kraite\Core\Models\Account;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\CoreSchema;
 
 /**
  * The day basis has to reach the screens, not just the calculator: the P&L
@@ -19,32 +19,7 @@ use Laravel\Sanctum\Sanctum;
 beforeEach(function (): void {
     $this->travelTo(CarbonImmutable::parse('2026-07-28 23:38:00'));
 
-    Schema::create('api_systems', function (Blueprint $table): void {
-        $table->id();
-        $table->string('name')->nullable();
-    });
-    Schema::create('accounts', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('user_id');
-        $table->unsignedBigInteger('api_system_id');
-        $table->string('name')->nullable();
-        $table->timestamps();
-        $table->softDeletes();
-    });
-    Schema::create('positions', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->string('status');
-        $table->decimal('pnl', 20, 8)->nullable();
-        $table->timestamp('closed_at')->nullable();
-        $table->timestamps();
-    });
-    Schema::create('account_balance_history', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->decimal('total_wallet_balance', 20, 8)->default(0);
-        $table->timestamps();
-    });
+    CoreSchema::create('api_systems', 'accounts', 'positions', 'account_balance_history');
 });
 
 afterEach(function (): void {
@@ -83,9 +58,9 @@ function seedBasisTrader(int $utcOffsetMinutes): array
 function kpisForAccount(int $accountId): array
 {
     $account = Account::findOrFail($accountId);
-    $method = new ReflectionMethod(DashboardController::class, 'kpis');
+    $method = new ReflectionMethod(AccountKpis::class, 'kpis');
 
-    return $method->invoke(new DashboardController, $account, []);
+    return $method->invoke(app(AccountKpis::class), $account, []);
 }
 
 it('totals the whole UTC day for a trader who never left the UTC basis', function (): void {
@@ -209,4 +184,58 @@ it('offers the basis on the profile page with the exchange wording', function ()
         ->assertSee('name="utc_offset_minutes"', false)
         ->assertSee('value="120" selected', false)
         ->assertSee('UTC+02:00', false);
+});
+
+it('dates the yearly outlook on the trader day, matching the monthly view', function (): void {
+    [$owner] = seedBasisTrader(120);
+
+    $web = $this->actingAs($owner)
+        ->getJson('https://admin.kraite.test/projections/yearly/data')
+        ->assertSuccessful()
+        ->assertJsonPath('today', '2026-07-29')
+        ->assertJsonPath('days_observed', 2);
+
+    Sanctum::actingAs($owner, ['dashboard:read']);
+
+    $mobile = $this->getJson('https://api.kraite.com/v1/projections')->assertOk();
+
+    $mobile->assertJsonPath('data.yearly.today', '2026-07-29')
+        ->assertJsonPath('data.yearly.days_observed', 2);
+    expect($mobile->json('data.yearly.today'))->toBe($mobile->json('data.calendar.today'))
+        ->and($mobile->json('data.yearly.outlook.scenarios.neutral.daily_pct'))
+        ->toBe($web->json('outlook.scenarios.neutral.daily_pct'));
+});
+
+it('keeps the yearly outlook on UTC days for a trader who never set a basis', function (): void {
+    [$owner] = seedBasisTrader(0);
+
+    $this->actingAs($owner)
+        ->getJson('https://admin.kraite.test/projections/yearly/data')
+        ->assertSuccessful()
+        ->assertJsonPath('today', '2026-07-28')
+        ->assertJsonPath('days_observed', 1)
+        ->assertJsonPath('outlook.scenarios.neutral.milestones.0.end_date', '2026-12-31');
+});
+
+it('starts the yearly outlook in the new year once the trader has crossed midnight', function (): void {
+    [$owner] = seedBasisTrader(120);
+    $this->travelTo(CarbonImmutable::parse('2026-12-31 23:00:00'));
+
+    $this->actingAs($owner)
+        ->getJson('https://admin.kraite.test/projections/yearly/data')
+        ->assertSuccessful()
+        ->assertJsonPath('today', '2027-01-01')
+        ->assertJsonPath('outlook.scenarios.neutral.milestones.0.year', 2027);
+});
+
+it('defaults the phone calendar to the month the trader is in', function (): void {
+    [$owner] = seedBasisTrader(120);
+    $this->travelTo(CarbonImmutable::parse('2026-12-31 23:00:00'));
+    Sanctum::actingAs($owner, ['dashboard:read']);
+
+    $this->getJson('https://api.kraite.com/v1/projections')
+        ->assertOk()
+        ->assertJsonPath('data.calendar.year', 2027)
+        ->assertJsonPath('data.calendar.month', 1)
+        ->assertJsonPath('data.calendar.today', '2027-01-01');
 });

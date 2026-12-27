@@ -13,11 +13,13 @@ use Symfony\Component\HttpFoundation\Response;
  * intentionally lax on script/style directives because inline Blade scripts
  * + Alpine expressions require 'unsafe-inline' and 'unsafe-eval'. The other
  * directives still add value (object/base/frame/form-action locked down).
+ * Forms may also end up on the payment gateway: the top-up form posts here and
+ * is redirected there, and browsers check redirects against form-action.
  * Tighten script-src via nonces in a follow-up pass.
  */
 final class SecurityHeaders
 {
-    private const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://s2.coinmarketcap.com; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+    private const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://s2.coinmarketcap.com; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://nowpayments.io https://*.nowpayments.io;";
 
     private const STATIC_HEADERS = [
         'X-Content-Type-Options' => 'nosniff',

@@ -7,6 +7,7 @@ namespace App\Http\Requests\System;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Kraite\Core\Models\Kraite;
 
 final class UpdateSettingsRequest extends FormRequest
 {
@@ -36,7 +37,17 @@ final class UpdateSettingsRequest extends FormRequest
      */
     public function rules(): array
     {
+        // A value already stored stays saveable even when it is not in the
+        // list; new choices still come only from the list.
+        $engine = Kraite::query()->findOrFail(1);
+
+        $cooldownChoices = self::BSCS_COOLDOWN_OPTIONS;
+        if ($engine->bscs_cooldown_hours !== null) {
+            $cooldownChoices[] = (int) $engine->bscs_cooldown_hours;
+        }
+
         return [
+            'loaded_settings' => ['required', 'json'],
             'allow_opening_positions' => ['required', 'boolean'],
             'can_trade' => ['nullable', 'boolean'],
             'notifications_enabled' => ['nullable', 'boolean'],
@@ -44,8 +55,8 @@ final class UpdateSettingsRequest extends FormRequest
             'corr_enabled' => ['nullable', 'boolean'],
             'elast_enabled' => ['nullable', 'boolean'],
             'trail_retention_hours' => ['nullable', 'integer', 'min:0', 'max:4294967295'],
-            'bscs_freshness_max_seconds' => ['required', 'integer', Rule::in(self::BSCS_FRESHNESS_OPTIONS)],
-            'bscs_cooldown_hours' => ['nullable', 'integer', Rule::in(self::BSCS_COOLDOWN_OPTIONS)],
+            'bscs_freshness_max_seconds' => ['required', 'integer', Rule::in([...self::BSCS_FRESHNESS_OPTIONS, (int) $engine->bscs_freshness_max_seconds])],
+            'bscs_cooldown_hours' => ['nullable', 'integer', Rule::in($cooldownChoices)],
         ];
     }
 
@@ -55,6 +66,7 @@ final class UpdateSettingsRequest extends FormRequest
     public function attributes(): array
     {
         return [
+            'loaded_settings' => 'loaded page state',
             'allow_opening_positions' => 'new-position opening switch',
             'can_trade' => 'master trading switch',
             'notifications_enabled' => 'notification switch',

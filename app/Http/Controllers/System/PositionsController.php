@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\System;
 
 use App\Http\Controllers\Controller;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -35,17 +36,22 @@ final class PositionsController extends Controller
 
     public function index(): View
     {
+        // Null, never an empty list, when the book could not be read.
         return view('system.positions', [
             'positions' => [
-                'accounts' => rescue(fn () => $this->accountRows(), []),
+                'accounts' => rescue(fn () => $this->accountRows(), null),
             ],
         ]);
     }
 
+    /**
+     * A failed read answers with an error, so the page keeps its last good
+     * list instead of showing an empty book.
+     */
     public function data(): JsonResponse
     {
         return response()->json([
-            'accounts' => rescue(fn () => $this->accountRows(), []),
+            'accounts' => $this->accountRows(),
         ]);
     }
 
@@ -55,7 +61,7 @@ final class PositionsController extends Controller
      */
     public function positions(Account $account): JsonResponse
     {
-        $rows = rescue(fn () => $this->positionRows((int) $account->id), []);
+        $rows = $this->positionRows((int) $account->id);
 
         return response()->json([
             'longs' => array_values(array_filter($rows, fn (array $r): bool => $r['direction'] === 'LONG')),
@@ -121,9 +127,20 @@ final class PositionsController extends Controller
             'positions' => $accountPositions->count(),
             'margin_ratio' => $marginRatio,
             'pnl' => $balance !== null ? round((float) $balance->total_unrealized_profit, 2) : null,
+            'pnl_age_seconds' => $this->snapshotAge($balance),
             'worst_alpha_pct' => round($worstAlpha, 1),
             'band' => $this->band($worstAlpha),
         ];
+    }
+
+    /** Both stamps come from the database, so no application timezone is involved. */
+    private function snapshotAge(?\stdClass $balance): ?int
+    {
+        if ($balance?->created_at === null) {
+            return null;
+        }
+
+        return max(0, CarbonImmutable::parse($balance->db_now)->getTimestamp() - CarbonImmutable::parse($balance->created_at)->getTimestamp());
     }
 
     /** @param Collection<int, Position> $accountPositions */
@@ -148,7 +165,7 @@ final class PositionsController extends Controller
      */
     private function accountMetadata(array $accountIds): Collection
     {
-        return DB::table('accounts')
+        return Account::query()->toBase()
             ->join('users', 'users.id', '=', 'accounts.user_id')
             ->join('api_systems', 'api_systems.id', '=', 'accounts.api_system_id')
             ->whereIn('accounts.id', $accountIds)
@@ -170,7 +187,7 @@ final class PositionsController extends Controller
                     ->whereIn('account_id', $accountIds)
                     ->groupBy('account_id');
             })
-            ->get(['abh.account_id', 'abh.total_maintenance_margin', 'abh.total_margin_balance', 'abh.total_unrealized_profit'])
+            ->get(['abh.account_id', 'abh.total_maintenance_margin', 'abh.total_margin_balance', 'abh.total_unrealized_profit', 'abh.created_at', DB::raw('CURRENT_TIMESTAMP as db_now')])
             ->keyBy('account_id');
     }
 
@@ -196,8 +213,8 @@ final class PositionsController extends Controller
     /**
      * Open positions as real models so rows read the canonical getters:
      * unrealizedPnl(), alphaPathPercent(), nextPendingLimitOrderPrice().
-     * Row counts here are small (a few per account), so the getters'
-     * per-position queries are fine.
+     * Those getters query orders and candles per position; only the engine
+     * package can make them read loaded relations instead.
      *
      * @return Collection<int, Position>
      */
@@ -206,7 +223,7 @@ final class PositionsController extends Controller
         return Position::query()
             ->where('is_open', self::OPEN_FLAG)
             ->when($accountId !== null, fn ($q) => $q->where('account_id', $accountId))
-            ->with(['exchangeSymbol', 'orders'])
+            ->with(['exchangeSymbol.priceRow', 'orders'])
             ->get();
     }
 
@@ -228,6 +245,8 @@ final class PositionsController extends Controller
             'alpha_limit_pct' => $this->alphaLimitPct($p),
             'band' => $this->band($alpha),
             'pnl' => $this->pnl($p),
+            // Outside the ladder: a position without rungs still has a price.
+            'mark_price' => $this->floatOrNull($p->exchangeSymbol?->mark_price),
             'opened_at' => optional($p->created_at)->format('Y-m-d H:i:s'),
             'ladder' => $this->ladder($p, $alpha),
         ];

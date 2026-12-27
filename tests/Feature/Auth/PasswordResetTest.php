@@ -8,9 +8,11 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password;
 use Kraite\Core\Notifications\AlertNotification;
+use Tests\Support\CoreSchema;
 
 /**
  * Closure for Notification::assertSentTo/Times callbacks that only matches
@@ -26,11 +28,18 @@ function isPasswordResetNotification(): Closure
 beforeEach(function () {
     Notification::fake();
 
+    // The message builder looks up the sending server's public address.
+    Http::fake(['api.ipify.org*' => Http::response('8.8.8.8')]);
+
     // The array cache store persists for the whole PHPUnit process, so
     // rate-limiter hits accumulate ACROSS tests — whether two tests share
     // a limiter minute-bucket then depends on wall-clock time, making the
     // throttle-adjacent tests flaky by time of day. Reset per test.
     Cache::flush();
+
+
+    // The message builder names the sending host, so a send needs this table.
+    CoreSchema::create('servers');
 });
 
 /**
@@ -47,7 +56,7 @@ function makeUserWithToken(array $overrides = []): array
 }
 
 describe('forgot-password POST — silent success + per-email rate limit', function () {
-    it('returns the SAME neutral status for an unknown email and sends nothing', function () {
+    it('returns the neutral status for an unknown email and sends nothing', function () {
         $unknown = 'ghost-'.uniqid().'@kraite.test';
 
         $this->post('/forgot-password', ['email' => $unknown])
@@ -66,6 +75,31 @@ describe('forgot-password POST — silent success + per-email rate limit', funct
         $b = $this->post('/forgot-password', ['email' => $unknown])->getSession()->get('status');
 
         expect($a)->toBe($b);
+    });
+
+    it('sends the reset e-mail to a registered address', function () {
+        DB::table('kraite')->update(['notifications_enabled' => true]);
+        $known = User::factory()->create(['email' => 'known-'.uniqid().'@kraite.test']);
+
+        $this->post('/forgot-password', ['email' => $known->email]);
+
+        Notification::assertSentToTimes($known, AlertNotification::class, 1);
+        Notification::assertSentTo($known, AlertNotification::class, isPasswordResetNotification());
+    });
+
+    it('stops sending after five requests for one address within the minute', function () {
+        DB::table('kraite')->update(['notifications_enabled' => true]);
+        $known = User::factory()->create(['email' => 'known-'.uniqid().'@kraite.test']);
+
+        // Each request comes from another address, so only the per-email limit
+        // can stop the sixth one.
+        foreach (range(1, 6) as $attempt) {
+            $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.'.$attempt])
+                ->post('/forgot-password', ['email' => $known->email])
+                ->assertSessionHas('status', 'If your email is part of our system, you will receive a reset link shortly.');
+        }
+
+        Notification::assertSentToTimes($known, AlertNotification::class, 5);
     });
 
 });
@@ -136,44 +170,20 @@ describe('reset password POST — validation', function () {
         expect(Hash::check('Ab1', $user->fresh()->password))->toBeFalse();
     });
 
-    it('rejects passwords with no uppercase letter', function () {
-        [$user, $token] = makeUserWithToken();
+    it('rejects a password that scores below the sign-up threshold', function (string $weak) {
+        [$user, $token] = makeUserWithToken(['password' => 'Old-Secret-123']);
 
         $this->from('/reset-password/'.$token)
             ->post('/reset-password', [
                 'token' => $token,
                 'email' => $user->email,
-                'password' => 'lowercase1',
-                'password_confirmation' => 'lowercase1',
+                'password' => $weak,
+                'password_confirmation' => $weak,
             ])
             ->assertSessionHasErrors('password');
-    });
 
-    it('rejects passwords with no lowercase letter', function () {
-        [$user, $token] = makeUserWithToken();
-
-        $this->from('/reset-password/'.$token)
-            ->post('/reset-password', [
-                'token' => $token,
-                'email' => $user->email,
-                'password' => 'UPPER123',
-                'password_confirmation' => 'UPPER123',
-            ])
-            ->assertSessionHasErrors('password');
-    });
-
-    it('rejects passwords with no digit', function () {
-        [$user, $token] = makeUserWithToken();
-
-        $this->from('/reset-password/'.$token)
-            ->post('/reset-password', [
-                'token' => $token,
-                'email' => $user->email,
-                'password' => 'NoDigitsHere',
-                'password_confirmation' => 'NoDigitsHere',
-            ])
-            ->assertSessionHasErrors('password');
-    });
+        expect(Hash::check($weak, $user->fresh()->password))->toBeFalse();
+    })->with(['UPPER123', 'password', 'Password1', 'aaaaaaaaaaaa']);
 
     it('rejects mismatched password confirmation', function () {
         [$user, $token] = makeUserWithToken();

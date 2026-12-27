@@ -26,11 +26,13 @@ final class StorePasskeyRequest extends PasskeyCredentialRequest
         return [
             'name' => ['required', 'string', 'max:100'],
             'challenge_id' => ['required', 'uuid'],
-            'credential' => ['required', 'array'],
-            'credential.id' => ['required', 'string'],
-            'credential.rawId' => ['required', 'string'],
+            // The size bounds sit far above any real authenticator answer.
+            'credential' => ['required', 'array', 'max:10'],
+            'credential.id' => ['required', 'string', 'max:2048'],
+            'credential.rawId' => ['required', 'string', 'max:2048'],
             'credential.type' => ['required', 'string', 'in:public-key'],
-            'credential.response' => ['required', 'array'],
+            'credential.response' => ['required', 'array', 'max:10'],
+            'credential.response.*' => ['nullable', 'max:65536'],
         ];
     }
 }

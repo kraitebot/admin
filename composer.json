@@ -63,8 +63,8 @@
             "Composer\\Config::disableProcessTimeout",
             "npx concurrently -c \"#93c5fd,#c4b5fd,#fb7185,#fdba74\" \"php artisan serve\" \"php artisan queue:listen --tries=1 --timeout=0\" \"php artisan pail --timeout=0\" \"npm run dev\" --names=server,queue,logs,vite --kill-others"
         ],
-        "test:tia": "./run-pest-tia.sh --filtered --compact",
-        "test:tia:fresh": "./run-pest-tia.sh --fresh --compact",
+        "test:tia": "@php scripts/run-pest-tia.php --filtered --compact",
+        "test:tia:fresh": "@php scripts/run-pest-tia.php --fresh --compact",
         "test": [
             "@php artisan config:clear --ansi",
             "@test:tia"
@@ -125,14 +125,20 @@
             "type": "path",
             "url": "../packages/brunocfalcao/ai-bridge",
             "options": {
-                "symlink": true
+                "symlink": true,
+                "versions": {
+                    "brunocfalcao/ai-bridge": "dev-master"
+                }
             }
         },
         {
             "type": "path",
             "url": "../packages/brunocfalcao/step-dispatcher",
             "options": {
-                "symlink": true
+                "symlink": true,
+                "versions": {
+                    "brunocfalcao/step-dispatcher": "dev-master"
+                }
             }
         },
         {

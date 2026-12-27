@@ -19,7 +19,7 @@
         '21600' => '6 hours',
     ];
     $cooldownOptions = [
-        'inherit' => "Use configured default — {$effective['bscs_cooldown_hours']} hours",
+        'inherit' => "Use configured default — {$defaults['bscs_cooldown_hours']} hours",
         '1' => '1 hour',
         '2' => '2 hours',
         '4' => '4 hours',
@@ -30,6 +30,15 @@
         '72' => '3 days',
         '168' => '7 days',
     ];
+    // A stored value outside the list stays selectable, so saving the form keeps it.
+    $storedFreshness = (string) $engine->bscs_freshness_max_seconds;
+    if ($storedFreshness !== '' && ! isset($freshnessOptions[$storedFreshness])) {
+        $freshnessOptions[$storedFreshness] = "{$storedFreshness} seconds — stored value";
+    }
+    $storedCooldown = (string) $engine->bscs_cooldown_hours;
+    if ($storedCooldown !== '' && ! isset($cooldownOptions[$storedCooldown])) {
+        $cooldownOptions[$storedCooldown] = "{$storedCooldown} hours — stored value";
+    }
     $cooldownActive = $engine->bscs_cooldown_until?->isFuture() ?? false;
 @endphp
 
@@ -73,6 +82,7 @@
         <form method="POST" action="{{ route('system.settings.update') }}" class="card card--flat overflow-hidden">
             @csrf
             @method('PATCH')
+            <input type="hidden" name="loaded_settings" value="{{ old('loaded_settings', $loadedSettings) }}">
 
             <x-ui.card-head icon="sliders" title="Database controls" :accent="true" hint="changes apply to the shared singleton"/>
 
@@ -109,7 +119,7 @@
                     label="Notification delivery"
                     for="notifications_enabled"
                     help="Global delivery switch before each user's own channel preferences are applied.">
-                    <x-form.select id="notifications_enabled" name="notifications_enabled" :value="$notificationsValue" :options="['inherit' => 'Use configured default — '.($effective['notifications_enabled'] ? 'enabled' : 'disabled'), '1' => 'Enabled', '0' => 'Disabled']"/>
+                    <x-form.select id="notifications_enabled" name="notifications_enabled" :value="$notificationsValue" :options="['inherit' => 'Use configured default — '.($defaults['notifications_enabled'] ? 'enabled' : 'disabled'), '1' => 'Enabled', '0' => 'Disabled']"/>
                 </x-form.field>
 
                 <div class="rounded-control border border-line-soft bg-surface-2 px-4 py-3 flex gap-3">
@@ -123,21 +133,21 @@
                     label="Correlation series"
                     for="td_correlation_type"
                     help="The BTC relationship series token discovery uses when ranking candidates.">
-                    <x-form.select id="td_correlation_type" name="td_correlation_type" :value="$correlationTypeValue" :options="['inherit' => 'Use configured default — '.$effective['td_correlation_type'], 'rolling' => 'Rolling', 'pearson' => 'Pearson', 'spearman' => 'Spearman']"/>
+                    <x-form.select id="td_correlation_type" name="td_correlation_type" :value="$correlationTypeValue" :options="['inherit' => 'Use configured default — '.$defaults['td_correlation_type'], 'rolling' => 'Rolling', 'pearson' => 'Pearson', 'spearman' => 'Spearman']"/>
                 </x-form.field>
 
                 <x-form.field
                     label="Correlation computation"
                     for="corr_enabled"
                     help="Controls whether the BTC-correlation pipeline produces fresh values.">
-                    <x-form.select id="corr_enabled" name="corr_enabled" :value="$correlationEnabledValue" :options="['inherit' => 'Use configured default — '.($effective['corr_enabled'] ? 'enabled' : 'disabled'), '1' => 'Enabled', '0' => 'Disabled']"/>
+                    <x-form.select id="corr_enabled" name="corr_enabled" :value="$correlationEnabledValue" :options="['inherit' => 'Use configured default — '.($defaults['corr_enabled'] ? 'enabled' : 'disabled'), '1' => 'Enabled', '0' => 'Disabled']"/>
                 </x-form.field>
 
                 <x-form.field
                     label="Elasticity computation"
                     for="elast_enabled"
                     help="Controls whether the BTC-elasticity pipeline produces fresh values.">
-                    <x-form.select id="elast_enabled" name="elast_enabled" :value="$elasticityEnabledValue" :options="['inherit' => 'Use configured default — '.($effective['elast_enabled'] ? 'enabled' : 'disabled'), '1' => 'Enabled', '0' => 'Disabled']"/>
+                    <x-form.select id="elast_enabled" name="elast_enabled" :value="$elasticityEnabledValue" :options="['inherit' => 'Use configured default — '.($defaults['elast_enabled'] ? 'enabled' : 'disabled'), '1' => 'Enabled', '0' => 'Disabled']"/>
                 </x-form.field>
             </x-form.group>
 
@@ -145,13 +155,13 @@
                 <x-form.field
                     label="Freshness window"
                     for="bscs_freshness_max_seconds"
-                    help="Maximum age, in seconds, before BSCS data is treated as stale.">
+                    help="How old BSCS data may be before it is treated as stale.">
                     <x-form.select id="bscs_freshness_max_seconds" name="bscs_freshness_max_seconds" :value="$freshnessValue" :options="$freshnessOptions"/>
                 </x-form.field>
                 <x-form.field
                     label="Cooldown window"
                     for="bscs_cooldown_hours"
-                    help="Hours new openings stay paused after a critical score. Blank inherits {{ $effective['bscs_cooldown_hours'] }}h; the window re-arms while the score stays critical.">
+                    help="How long new openings stay paused after a critical score. The default option inherits {{ $defaults['bscs_cooldown_hours'] }}h; the window re-arms while the score stays critical.">
                     <x-form.select id="bscs_cooldown_hours" name="bscs_cooldown_hours" :value="$cooldownValue" :options="$cooldownOptions"/>
                 </x-form.field>
             </x-form.group>
@@ -160,9 +170,9 @@
                 <x-form.field
                     label="Position-trail retention"
                     for="trail_retention_hours"
-                    help="Hours to retain closed-position diagnostics. Blank inherits {{ $effective['trail_retention_hours'] }}h; 0 purges immediately.">
+                    help="Hours to retain closed-position diagnostics. Blank inherits {{ $defaults['trail_retention_hours'] }}h; 0 purges immediately.">
                     <input id="trail_retention_hours" name="trail_retention_hours" type="number" min="0" step="1"
-                           value="{{ old('trail_retention_hours', $engine->trail_retention_hours) }}" placeholder="Inherit {{ $effective['trail_retention_hours'] }}"
+                           value="{{ old('trail_retention_hours', $engine->trail_retention_hours) }}" placeholder="Inherit {{ $defaults['trail_retention_hours'] }}"
                            class="{{ $input }}">
                 </x-form.field>
             </x-form.group>
@@ -189,7 +199,7 @@
 
                     <div class="grid grid-cols-2 gap-2">
                         @foreach([
-                            ['Master', $effective['can_trade'] ? 'Enabled' : 'Suspended', $effective['can_trade'] ? 'text-pnlup' : 'text-danger'],
+                            ['Master', $masterEnabled ? 'Enabled' : 'Suspended', $masterEnabled ? 'text-pnlup' : 'text-danger'],
                             ['Open gate', $engine->allow_opening_positions ? 'Open' : 'Closed', $engine->allow_opening_positions ? 'text-pnlup' : 'text-danger'],
                             ['BSCS gate', $bscsBlocksOpens ? 'Blocking' : 'Clear', $bscsBlocksOpens ? 'text-danger' : 'text-pnlup'],
                             ['Deploy mode', $engine->is_cooling_down ? 'Cooling' : 'Running', $engine->is_cooling_down ? 'text-warn' : 'text-fg-1'],
@@ -230,10 +240,16 @@
                 @forelse($history as $entry)
                     <div class="px-4 py-3 border-b border-line-soft last:border-b-0">
                         <div class="flex items-center justify-between gap-3">
-                            <span class="text-[12px] font-semibold text-fg-2">{{ data_get($entry->metadata, 'actor_name', 'Administrator') }}</span>
-                            <span class="font-mono text-[9px] text-fg-mute">{{ $entry->created_at->diffForHumans() }}</span>
+                            <span class="text-[12px] font-semibold text-fg-2">{{ $entry['actor'] }}</span>
+                            <span class="font-mono text-[9px] text-fg-mute">{{ $entry['age'] }}</span>
                         </div>
-                        <div class="font-mono text-[9.5px] text-fg-mute mt-1">Runtime settings snapshot recorded</div>
+                        <ul class="font-mono text-[10px] leading-[1.6] text-fg-mute mt-1">
+                            @forelse($entry['changes'] as $change)
+                                <li>{{ $change }}</li>
+                            @empty
+                                <li>No setting changed</li>
+                            @endforelse
+                        </ul>
                     </div>
                 @empty
                     <div class="px-4 py-6 text-center font-mono text-[10px] text-fg-mute">No console changes recorded yet.</div>

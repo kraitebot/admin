@@ -1,84 +1,6 @@
 @php
-    // Billing display and actions are both backed by BillingController.
-
-    // ---- plans (real subscription tiers) ----
-    $plans = $subscriptions->map(fn ($s) => [
-        'id' => $s->canonical ?? (string) $s->id,
-        'name' => $s->name,
-        'price' => (float) $s->monthly_rate_usdt,
-        'trial_days' => (int) $s->trial_days,
-        'popular' => $s->max_accounts === null,
-        'blurb' => $s->description ?? '',
-        // Account-count feature is real (max_accounts); the rest are
-        // platform-wide copy (not modelled per-tier in the DB).
-        'features' => [
-            $s->max_accounts === null ? 'Unlimited exchange accounts' : ($s->max_accounts . ' exchange account' . ($s->max_accounts === 1 ? '' : 's')),
-            'Full autonomous trading',
-            'Priority support',
-        ],
-    ])->values()->all();
-
-    // ---- accepted coins strip (real curated list) ----
-    $coinColors = ['USDT' => '#26a17b', 'USDC' => '#2775ca', 'BTC' => '#f7931a', 'ETH' => '#627eea', 'SOL' => '#9945ff', 'LTC' => '#345d9d', 'BNB' => '#f3ba2f', 'TRX' => '#ff060a', 'XRP' => '#23292f'];
-    $coins = $topUpCoins->map(function ($c) use ($coinColors) {
-        $label = strtoupper($c->display_name ?: $c->canonical);
-        $key = collect($coinColors)->keys()->first(fn ($k) => str_contains($label, $k));
-
-        return ['sym' => $label, 'color' => $coinColors[$key] ?? 'var(--fg-mute)'];
-    })->values()->all();
-
-    // ---- downgrade "keep which active?" picker (real accounts) ----
-    $pickerAccounts = $accounts->map(fn ($a) => [
-        'id' => $a->id,
-        'mono' => mb_strtoupper(mb_substr($a->apiSystem?->name ?? '?', 0, 1)),
-        'ex' => $a->apiSystem?->name ?? 'Unknown',
-        'tag' => $a->name,
-        'equity' => '—',   // per-account equity not surfaced here yet
-    ])->values()->all();
-
-    // ---- wallet ledger (real transactions, newest first) ----
-    $ledger = $transactions->map(fn ($t) => [
-        'date' => optional($t->created_at)->format('M j'),
-        'type' => $t->type,
-        'desc' => $t->description,
-        'amount' => (float) $t->amount_usdt,
-        'balance' => $t->balance_after !== null ? (float) $t->balance_after : null,
-    ])->values()->all();
-
-    // ---- derived state machine + Alpine config ----
-    $currentPlan = $tier ? ($tier->canonical ?? (string) $tier->id) : null;
-    $view = ! $tier ? 'no-plan'
-        : ($isComplimentaryPlan ? 'complimentary'
-            : ($user->trial_started_at === null ? 'trial-ready'
-            : ($trialActive ? 'trial'
-            : ($inClosingMode ? 'read-only' : 'active'))));
-
-    $stateSubscriptions = $subscriptions->values();
-    if ($tier && ! $stateSubscriptions->contains('id', $tier->id)) {
-        $stateSubscriptions = $stateSubscriptions->push($tier);
-    }
-
-    $trialSeconds = $trialEndsAt?->isFuture()
-        ? (int) now()->diffInSeconds($trialEndsAt)
-        : 0;
-
-    $billingCfg = [
-        'view' => $view,
-        'plan' => $currentPlan,
-        'wallet' => (float) $user->wallet_balance_usdt,
-        'rates' => $stateSubscriptions->mapWithKeys(fn ($s) => [($s->canonical ?? (string) $s->id) => (float) $s->monthly_rate_usdt])->all(),
-        'names' => $stateSubscriptions->mapWithKeys(fn ($s) => [($s->canonical ?? (string) $s->id) => $s->name])->all(),
-        'planIds' => $subscriptions->mapWithKeys(fn ($s) => [($s->canonical ?? (string) $s->id) => $s->id])->all(),
-        'maxAccounts' => $subscriptions->mapWithKeys(fn ($s) => [($s->canonical ?? (string) $s->id) => $s->max_accounts])->all(),
-        'trialDays' => $stateSubscriptions->mapWithKeys(fn ($s) => [($s->canonical ?? (string) $s->id) => $s->trial_days])->all(),
-        'accountIds' => collect($pickerAccounts)->pluck('id')->all(),
-        'activeAccountId' => $user->active_account_id,
-        'minimumTopUp' => $topUpMinimum,
-        'trialSecs' => $trialSeconds,
-        'renewalLabel' => $renewsAt?->format('M j, Y') ?? '—',
-        'daysLeft' => $renewsAt ? max(0, (int) ceil(now()->floatDiffInDays($renewsAt, false))) : 0,
-        'ledger' => $ledger,
-    ];
+    // Billing display and actions are both backed by BillingController;
+    // the page data comes from App\Services\Billing\BillingPageData.
 
     // billing terms (fine print)
     $terms = [
@@ -105,145 +27,7 @@
 
 <x-app-layout active="billing" :title="'Kraite — Billing'">
 
-    <script>
-        // Billing page state machine — prepaid USDT wallet, monthly debits.
-        // Views: no-plan · trial-ready · trial · complimentary · read-only · active.
-        window.billingPage = (cfg) => {
-            const RATES = cfg.rates || {};
-            const NAMES = cfg.names || {};
-            const PLAN_IDS = cfg.planIds || {};
-            const MAX_ACCOUNTS = cfg.maxAccounts || {};
-            const TRIAL_DAYS = cfg.trialDays || {};
-            const ACCOUNT_IDS = cfg.accountIds || [];
-            const CYCLE_DAYS = 30;
-            const BASE_LEDGER = cfg.ledger || [];
-
-            const fmt = (n, dp = 4) => Number(n).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
-            const defaultAmount = (cfg.plan && RATES[cfg.plan]) ? RATES[cfg.plan] : 20;
-
-            return {
-                view: cfg.view,
-                plan: cfg.plan,
-                wallet: Number(cfg.wallet) || 0,
-                switchTo: null,
-                keepAcct: cfg.activeAccountId || null,
-                credited: null,
-                trialSecs: Number(cfg.trialSecs) || 0,
-                amount: String(defaultAmount),
-                busy: false,
-                renewalLabel: cfg.renewalLabel,
-                daysLeft: cfg.daysLeft,
-                _timers: [],
-
-                init() {
-                    // trial countdown tick (display only)
-                    this._timers.push(setInterval(() => {
-                        if (this.view === 'trial' && this.trialSecs > 0) this.trialSecs--;
-                    }, 1000));
-                },
-                // wire:navigate swaps the body but timers outlive the DOM
-                destroy() {
-                    this._timers.forEach(t => { clearTimeout(t); clearInterval(t); });
-                    this._timers = [];
-                },
-
-                // ---- formatters ----
-                usdt: fmt,
-                usdt2: (n) => fmt(n, 2),
-                usdtSigned: (n, dp = 4) => (n >= 0 ? '+' : '−') + fmt(Math.abs(n), dp),
-                countdown(secs) {
-                    if (secs <= 0) return 'now';
-                    const d = Math.floor(secs / 86400), h = Math.floor((secs % 86400) / 3600), m = Math.floor((secs % 3600) / 60), s = Math.floor(secs % 60);
-                    if (d > 0) return `${d}d ${h}h ${m}m`;
-                    if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
-                    return `${m}m ${String(s).padStart(2, '0')}s`;
-                },
-
-                // ---- derived ----
-                planName() { return this.plan ? NAMES[this.plan] : null; },
-                rate() { return this.plan ? RATES[this.plan] : 0; },
-                rateOf(id) { return RATES[id]; },
-                nameOf(id) { return NAMES[id]; },
-                trialDays() { return this.plan ? Number(TRIAL_DAYS[this.plan]) || 0 : 0; },
-                planDatabaseId() { return this.switchTo ? PLAN_IDS[this.switchTo] : ''; },
-                covered() { return this.wallet >= this.rate(); },
-                shortfall() { return Math.max(0, this.rate() - this.wallet); },
-                surplus() { return Math.max(0, this.wallet - this.rate()); },
-                walletWhole() { return fmt(this.wallet, 4).split('.')[0]; },
-                walletFrac() { return fmt(this.wallet, 4).split('.')[1]; },
-                isTrialView() { return this.view === 'trial' || this.view === 'trial-ready'; },
-
-                // proration preview for the pending switch
-                prorationRefund() {
-                    if (!this.switchTo || !this.plan) return 0;
-                    return +((RATES[this.plan] * this.daysLeft) / CYCLE_DAYS).toFixed(4);
-                },
-                prorationDebit() { return this.switchTo ? RATES[this.switchTo] : 0; },
-                walletAfter() { return +(this.wallet + this.prorationRefund() - this.prorationDebit()).toFixed(4); },
-                switchShort() { return this.view !== 'no-plan' && !this.isTrialView() && this.walletAfter() < 0; },
-                requiresAccountSelection() { return !!(this.switchTo && Number(MAX_ACCOUNTS[this.switchTo]) === 1 && ACCOUNT_IDS.length > 1); },
-                downgradeAccts() { return this.requiresAccountSelection(); },
-
-                // top-up
-                effMin() { return Number(cfg.minimumTopUp) || 0; },
-                amtNum() { return parseFloat(this.amount) || 0; },
-                belowMin() { return this.amtNum() < this.effMin() - 1e-9; },
-                presets() {
-                    const r = this.rate();
-                    return [...new Set([this.effMin(), r > 0 ? r : 0, r > 0 ? r * 2 : 50, 100].filter(v => v >= this.effMin() - 1e-9))]
-                        .sort((a, b) => a - b).slice(0, 4);
-                },
-
-                // ledger with running balance (top row = balance now)
-                ledgerRows() {
-                    // Real transactions carry their own balance_after snapshot;
-                    // prefer it, fall back to a client running balance if absent.
-                    let bal = this.wallet;
-                    return BASE_LEDGER.map(m => {
-                        const balance = (m.balance !== null && m.balance !== undefined) ? m.balance : bal;
-                        bal = bal - m.amount;
-                        return { ...m, balance };
-                    });
-                },
-                emptyLedger() { return BASE_LEDGER.length === 0; },
-
-                // ---- actions ----
-                startSwitch(id) {
-                    if (id === this.plan) return;
-                    this.switchTo = id;
-                    if (Number(MAX_ACCOUNTS[id]) === 1) {
-                        this.keepAcct = cfg.activeAccountId || ACCOUNT_IDS[0] || null;
-                    }
-                },
-                cancelSwitch() { this.switchTo = null; },
-                confirmSwitch() {
-                    if (!this.switchTo || (this.requiresAccountSelection() && !this.keepAcct)) return;
-                    this.submitForm('subscriptionForm');
-                },
-                choosePlan(id) { this.startSwitch(id); },
-                startTrial() { this.submitForm('startTrialForm'); },
-                topUpGo() {
-                    const form = this.$refs.topUpForm;
-                    if (!form || this.busy || this.belowMin() || this.amtNum() <= 0) return;
-                    this.busy = true;
-                    form.requestSubmit();
-                    this._timers.push(setTimeout(() => { this.busy = false; }, 1000));
-                },
-                submitForm(ref) {
-                    if (this.busy) return;
-                    this.busy = true;
-                    this.$nextTick(() => this.$refs[ref]?.requestSubmit());
-                },
-                focusTopUp() {
-                    this.switchTo = null;
-                    this.$nextTick(() => this.$refs.topup?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
-                },
-                focusPlans() {
-                    this.$nextTick(() => this.$refs.plans?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
-                },
-            };
-        };
-    </script>
+    {{-- State and helpers live in resources/js/pages/billing.js --}}
 
     <div x-data="billingPage(@js($billingCfg))">
 
@@ -257,7 +41,7 @@
         </form>
         <form x-ref="topUpForm" method="POST" action="{{ route('billing.topup') }}" target="_blank" rel="noopener" class="hidden" aria-hidden="true">
             @csrf
-            <input type="hidden" name="amount_usdt" :value="amount">
+            <input type="hidden" name="amount_usdt" :value="amtNum()">
         </form>
 
         {{-- ===================== PAGE HEADER ===================== --}}
@@ -328,10 +112,10 @@
                  style="border-color: color-mix(in srgb, var(--danger) 42%, transparent); background: color-mix(in srgb, var(--danger) 9%, transparent);">
                 <span class="flex-shrink-0 flex animate-pulse-soft text-danger"><x-feathericon-lock class="w-[22px] h-[22px]" stroke-width="1.75"/></span>
                 <div class="flex-1 min-w-0">
-                    <div class="font-sans font-semibold text-[14.5px] text-fg-1 leading-tight" x-text="`Read-only mode — renewal failed, ${usdt2(shortfall())} USDT short`"></div>
-                    <div class="text-[12.5px] text-fg-3 mt-1 leading-snug">The wallet couldn't cover the <span x-text="planName()"></span> renewal. The bot has stopped opening new positions — existing positions still close at their take-profit or stop-loss. Top up to clear the shortfall and the renewal retries immediately.</div>
+                    <div class="font-sans font-semibold text-[14.5px] text-fg-1 leading-tight" x-text="readOnlyTitle()"></div>
+                    <div class="text-[12.5px] text-fg-3 mt-1 leading-snug" x-text="readOnlyText()"></div>
                 </div>
-                <div class="flex-shrink-0 max-[760px]:w-full">
+                <div class="flex-shrink-0 max-[760px]:w-full" x-show="readOnlyReason === 'shortfall'">
                     <button type="button" @click="focusTopUp()" class="{{ $btnPrimary }} h-[40px] px-5 text-[13px]" style="background: var(--danger); color: #fff;"><x-feathericon-plus class="w-[15px] h-[15px]" stroke-width="1.75"/>Top up to retry now</button>
                 </div>
             </div>
@@ -345,7 +129,7 @@
                     <div class="flex items-center gap-2.5">
                         <div class="{{ $eyebrow }}">Prepaid wallet</div>
                         <span class="inline-flex items-center gap-1.5 font-mono text-[10px] text-fg-mute tracking-[0.04em]">
-                            <span class="w-1.5 h-1.5 rounded-chip bg-accent animate-pulse-soft"></span>live
+                            <span class="w-1.5 h-1.5 rounded-chip" :class="stale ? 'bg-warn' : 'bg-accent animate-pulse-soft'"></span><span x-text="stale ? 'updates paused' : 'live'">live</span>
                         </span>
                         <template x-if="credited">
                             <span class="inline-flex items-center gap-1 font-mono text-[10.5px] font-bold tracking-[0.04em] py-[2px] px-2 rounded-chip animate-dd-in text-pnlup bg-pnlup-bg">
@@ -358,7 +142,7 @@
                         <span class="font-mono font-semibold tabular-nums tracking-[-0.02em] text-fg-mute leading-none text-[30px] max-[640px]:text-[24px]" x-text="'.' + walletFrac()"></span>
                         <span class="font-mono text-[15px] font-semibold text-fg-3 ml-1 self-end mb-1">USDT</span>
                     </div>
-                    <div class="font-mono text-[11.5px] text-fg-mute tabular-nums tracking-[0.02em]" x-text="`≈ $${usdt2(wallet)} · held by Kraite · polled just now`"></div>
+                    <div class="font-mono text-[11.5px] text-fg-mute tabular-nums tracking-[0.02em]" x-text="`≈ $${usdt2(wallet)} · held by Kraite · updated ${syncedLabel()}`"></div>
                     <button type="button" @click="focusTopUp()" class="{{ $btnPrimary }} h-[38px] px-4 self-start mt-1"><x-feathericon-plus class="w-[15px] h-[15px]" stroke-width="1.75"/>Add funds</button>
                 </div>
 
@@ -399,12 +183,12 @@
 
                     <template x-if="view === 'read-only'">
                         <div class="flex flex-col items-start justify-center h-full gap-2.5">
-                            <div class="font-mono text-[10px] font-semibold tracking-[0.11em] uppercase flex items-center gap-2 text-danger"><x-feathericon-lock class="w-3 h-3" stroke-width="2"/><span x-text="`Renewal failed · ${renewalLabel}`"></span></div>
-                            <div class="flex items-baseline gap-2">
+                            <div class="font-mono text-[10px] font-semibold tracking-[0.11em] uppercase flex items-center gap-2 text-danger"><x-feathericon-lock class="w-3 h-3" stroke-width="2"/><span x-text="isPaused() ? 'Subscription paused' : (readOnlyReason === 'pending' ? `Renewal pending · ${renewalLabel}` : `Renewal failed · ${renewalLabel}`)"></span></div>
+                            <div class="flex items-baseline gap-2" x-show="readOnlyReason === 'shortfall'">
                                 <span class="font-mono text-[28px] font-semibold tabular-nums tracking-[-0.02em] leading-none text-pnldown" x-text="`−${usdt2(shortfall())}`"></span>
                                 <span class="font-mono text-[12px] text-fg-mute">USDT short</span>
                             </div>
-                            <button type="button" @click="focusTopUp()" class="{{ $btnPrimary }} h-[36px] px-3.5"><x-feathericon-plus class="w-3.5 h-3.5" stroke-width="1.75"/><span x-text="`Top up ${usdt2(shortfall())} USDT to retry`"></span></button>
+                            <button type="button" x-show="readOnlyReason === 'shortfall'" @click="focusTopUp()" class="{{ $btnPrimary }} h-[36px] px-3.5"><x-feathericon-plus class="w-3.5 h-3.5" stroke-width="1.75"/><span x-text="`Top up ${usdt2(shortfall())} USDT to retry`"></span></button>
                         </div>
                     </template>
 
@@ -445,12 +229,12 @@
             <div class="grid grid-cols-2 gap-4 max-[680px]:grid-cols-1">
                 @foreach($plans as $p)
                     <div class="card relative flex flex-col p-5 max-[640px]:p-4"
-                         :style="plan === '{{ $p['id'] }}' && view !== 'no-plan' ? 'border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent), 0 2px 14px rgba(0,0,0,0.35)' : ''">
+                         :style="plan === {{ \Illuminate\Support\Js::from($p['id']) }} && view !== 'no-plan' ? 'border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent), 0 2px 14px rgba(0,0,0,0.35)' : ''">
                         <div class="flex items-center justify-between gap-2 mb-3">
                             <h3 class="font-sans font-semibold text-[16px] tracking-[-0.01em] text-fg-1">{{ $p['name'] }}</h3>
-                            <span x-show="plan === '{{ $p['id'] }}' && view !== 'no-plan'" class="font-mono text-[9px] font-bold tracking-[0.1em] uppercase py-[3px] px-2 rounded-chip text-accent" style="background: color-mix(in srgb, var(--accent) 14%, transparent);">Active</span>
+                            <span x-show="plan === {{ \Illuminate\Support\Js::from($p['id']) }} && view !== 'no-plan'" class="font-mono text-[9px] font-bold tracking-[0.1em] uppercase py-[3px] px-2 rounded-chip text-accent" style="background: color-mix(in srgb, var(--accent) 14%, transparent);">Active</span>
                             @if($p['popular'])
-                                <span x-show="!(plan === '{{ $p['id'] }}' && view !== 'no-plan')" class="font-mono text-[9px] font-bold tracking-[0.1em] uppercase py-[3px] px-2 rounded-chip text-accent" style="background: color-mix(in srgb, var(--accent) 14%, transparent);">Popular</span>
+                                <span x-show="!(plan === {{ \Illuminate\Support\Js::from($p['id']) }} && view !== 'no-plan')" class="font-mono text-[9px] font-bold tracking-[0.1em] uppercase py-[3px] px-2 rounded-chip text-accent" style="background: color-mix(in srgb, var(--accent) 14%, transparent);">Popular</span>
                             @endif
                         </div>
                         <div class="flex items-baseline gap-1.5 mb-1">
@@ -472,15 +256,15 @@
                             @endforeach
                         </div>
                         <div class="mt-auto">
-                            <span x-show="plan === '{{ $p['id'] }}' && view !== 'no-plan'"
+                            <span x-show="plan === {{ \Illuminate\Support\Js::from($p['id']) }} && view !== 'no-plan'"
                                   class="inline-flex items-center justify-center gap-1.5 h-[38px] rounded-control font-sans font-semibold text-[12.5px] w-full whitespace-nowrap text-accent"
                                   style="background: color-mix(in srgb, var(--accent) 12%, transparent);">
                                 <x-feathericon-check class="w-[15px] h-[15px]" stroke-width="2"/>Current plan
                             </span>
-                            <button type="button" x-show="!(plan === '{{ $p['id'] }}' && view !== 'no-plan')"
-                                    @click="view === 'no-plan' ? choosePlan('{{ $p['id'] }}') : startSwitch('{{ $p['id'] }}')"
+                            <button type="button" x-show="!(plan === {{ \Illuminate\Support\Js::from($p['id']) }} && view !== 'no-plan') && !isPaused()"
+                                    @click="view === 'no-plan' ? choosePlan({{ \Illuminate\Support\Js::from($p['id']) }}) : startSwitch({{ \Illuminate\Support\Js::from($p['id']) }})"
                                     class="{{ $btnPrimary }} w-full justify-center h-[38px]"
-                                    x-text="view === 'no-plan' ? 'Choose {{ $p['name'] }}' : 'Switch to {{ $p['name'] }}'"></button>
+                                    x-text="view === 'no-plan' ? {{ \Illuminate\Support\Js::from('Choose '.$p['name']) }} : {{ \Illuminate\Support\Js::from('Switch to '.$p['name']) }}"></button>
                         </div>
                     </div>
                 @endforeach
@@ -494,20 +278,20 @@
                             <x-feathericon-refresh-cw class="w-4 h-4 text-fg-3" stroke-width="1.75"/>
                             <span x-text="`Switch ${planName() ? planName() + ' → ' : 'to '}${nameOf(switchTo)}`"></span>
                         </h4>
-                        <button type="button" @click="cancelSwitch()" class="appearance-none bg-transparent border-0 cursor-pointer text-fg-mute hover:text-fg-1 transition-colors rotate-45"><x-feathericon-plus class="w-[18px] h-[18px]" stroke-width="1.75"/></button>
+                        <button type="button" aria-label="Cancel plan switch" @click="cancelSwitch()" class="appearance-none bg-transparent border-0 cursor-pointer text-fg-mute hover:text-fg-1 transition-colors rotate-45"><x-feathericon-plus class="w-[18px] h-[18px]" stroke-width="1.75"/></button>
                     </div>
 
                     <div class="p-6 max-[640px]:p-4 flex flex-col gap-5">
                         {{-- trial: free + instant --}}
-                        <template x-if="isTrialView()">
+                        <template x-if="freeSwitch && view !== 'no-plan'">
                             <div class="flex items-start gap-3 rounded-control border px-4 py-3.5" style="border-color: color-mix(in srgb, var(--info) 38%, transparent); background: color-mix(in srgb, var(--info) 9%, transparent);">
                                 <span class="flex-shrink-0 mt-px" style="color: var(--info);"><x-feathericon-clock class="w-[17px] h-[17px]" stroke-width="1.75"/></span>
-                                <div class="text-[12.5px] text-fg-2 leading-snug">During your free trial, plan changes are <span class="font-semibold text-fg-1">free and instant</span> — no proration and no debit. <span x-text="nameOf(switchTo)"></span> takes effect immediately.</div>
+                                <div class="text-[12.5px] text-fg-2 leading-snug">Before and during your free trial, plan changes are <span class="font-semibold text-fg-1">free and instant</span> — no proration and no debit. <span x-text="nameOf(switchTo)"></span> takes effect immediately.</div>
                             </div>
                         </template>
 
                         {{-- paid: proration breakdown --}}
-                        <template x-if="!isTrialView() && view !== 'no-plan'">
+                        <template x-if="!freeSwitch && view !== 'no-plan'">
                             <div class="rounded-control border border-line-soft overflow-hidden">
                                 <div class="flex items-center justify-between gap-4 py-3 px-4 border-b border-line-soft bg-surface-2">
                                     <span class="text-[12.5px] text-fg-2" x-text="`Prorate refund · ${daysLeft} unused days of ${planName()}`"></span>
@@ -548,7 +332,7 @@
                                         </button>
                                     @endforeach
                                 </div>
-                                <div class="text-[11.5px] text-fg-mute mt-2 leading-snug">The other {{ count($pickerAccounts) - 1 }} accounts stay connected but the bot stops trading them until you upgrade again.</div>
+                                <div class="text-[11.5px] text-fg-mute mt-2 leading-snug">{{ count($pickerAccounts) === 2 ? 'The other account stays connected but the bot stops trading it' : 'The other '.(count($pickerAccounts) - 1).' accounts stay connected but the bot stops trading them' }} until you upgrade again.</div>
                             </div>
                         </template>
 
@@ -564,7 +348,7 @@
                             <div class="flex items-center gap-2.5 flex-wrap">
                                 <button type="button" @click="confirmSwitch()" :disabled="busy || (requiresAccountSelection() && !keepAcct)" class="{{ $btnPrimary }} h-[40px] px-5 disabled:opacity-40 disabled:cursor-not-allowed"><x-feathericon-check class="w-4 h-4" stroke-width="2"/><span x-text="`Confirm switch to ${nameOf(switchTo)}`"></span></button>
                                 <button type="button" @click="cancelSwitch()" class="{{ $btnSecondary }} h-[40px] px-4">Cancel</button>
-                                <span x-show="!isTrialView() && view !== 'no-plan'" class="font-mono text-[10.5px] text-fg-mute tracking-[0.03em]" x-text="`Refund credits instantly, then ${nameOf(switchTo)} is debited`"></span>
+                                <span x-show="!freeSwitch && view !== 'no-plan'" class="font-mono text-[10.5px] text-fg-mute tracking-[0.03em]" x-text="`Refund credits instantly, then ${nameOf(switchTo)} is debited`"></span>
                             </div>
                         </template>
                     </div>
@@ -589,7 +373,7 @@
                     <div>
                         <div class="font-mono text-[10px] font-semibold tracking-[0.11em] uppercase text-fg-mute mb-2.5">Amount to credit</div>
                         <div class="relative flex items-center">
-                            <input x-model="amount" @input="amount = amount.replace(/[^0-9.]/g, '')" inputmode="decimal"
+                            <input x-model="amount" @input="amount = amount.replace(/[^0-9.,]/g, '')" inputmode="decimal"
                                    class="w-full h-[52px] bg-input border rounded-control pl-4 pr-[72px] font-mono text-[22px] font-semibold tabular-nums text-fg-1 outline-none transition-[border-color,box-shadow] duration-fast"
                                    :style="belowMin() ? 'border-color: var(--danger)' : 'border-color: var(--border)'"/>
                             <span class="absolute right-4 font-mono text-[14px] font-semibold text-fg-mute">USDT</span>
@@ -602,7 +386,8 @@
                             </template>
                         </div>
                         <div class="text-[11.5px] mt-2 leading-snug" :class="belowMin() ? 'text-danger' : 'text-fg-mute'">
-                            <span x-show="belowMin()" class="font-semibold">Below minimum. </span>
+                            <span x-show="belowMin() && !unclearAmount()" class="font-semibold">Below minimum. </span>
+                            <span x-show="unclearAmount()" class="font-semibold">Use a dot for decimals. </span>
                             <template x-if="!covered()">
                                 <span>Minimum <span class="font-mono text-fg-2" x-text="`${usdt2(effMin())} USDT`"></span> — clears your renewal shortfall.</span>
                             </template>
@@ -629,7 +414,7 @@
                         @foreach($coins as $c)
                             <span class="inline-flex items-center gap-1.5 rounded-chip border border-line-soft bg-surface-2 pl-1 pr-2.5 py-1">
                                 <span class="rounded-[8px] flex items-center justify-center flex-shrink-0 font-mono font-bold tracking-[0.01em] w-5 h-5 text-[7px]"
-                                      style="background: color-mix(in srgb, {{ $c['color'] }} 22%, transparent); color: {{ $c['color'] }}; box-shadow: inset 0 0 0 1px color-mix(in srgb, {{ $c['color'] }} 45%, transparent);">{{ substr($c['sym'], 0, 3) }}</span>
+                                      style="background: color-mix(in srgb, {{ $c['color'] }} 22%, transparent); color: {{ $c['color'] }}; box-shadow: inset 0 0 0 1px color-mix(in srgb, {{ $c['color'] }} 45%, transparent);">{{ mb_substr($c['sym'], 0, 3) }}</span>
                                 <span class="font-mono text-[11px] font-semibold text-fg-2">{{ $c['sym'] }}</span>
                             </span>
                         @endforeach
@@ -651,7 +436,7 @@
                 <div class="flex flex-col items-center justify-center text-center py-[64px] px-5">
                     <div class="w-12 h-12 rounded-control border border-line flex items-center justify-center text-fg-mute mb-4"><x-feathericon-activity class="w-6 h-6" stroke-width="1.75"/></div>
                     <h4 class="font-sans font-semibold text-[17px] text-fg-1 mb-1.5">No wallet movements yet</h4>
-                    <p class="text-[13px] text-fg-3 max-w-[380px]">Top-ups, subscription debits, refunds and bonuses will appear here. Add funds to get started.</p>
+                    <p class="text-[13px] text-fg-3 max-w-[380px]">Top-ups, subscription debits and refunds will appear here. Add funds to get started.</p>
                 </div>
             </template>
 
@@ -663,13 +448,13 @@
                                 <th class="font-mono text-[9.5px] font-semibold tracking-[0.1em] uppercase text-fg-mute py-2.5 px-4 text-left">Date</th>
                                 <th class="font-mono text-[9.5px] font-semibold tracking-[0.1em] uppercase text-fg-mute py-2.5 px-4 text-left">Type</th>
                                 <th class="font-mono text-[9.5px] font-semibold tracking-[0.1em] uppercase text-fg-mute py-2.5 px-4 text-left">Description</th>
-                                <th class="font-mono text-[9.5px] font-semibold tracking-[0.1em] uppercase text-fg-mute py-2.5 px-4 text-right">Amount</th>
-                                <th class="font-mono text-[9.5px] font-semibold tracking-[0.1em] uppercase text-fg-mute py-2.5 px-4 text-right">Balance</th>
+                                <th class="font-mono text-[9.5px] font-semibold tracking-[0.1em] uppercase text-fg-mute py-2.5 px-4 text-left">Amount</th>
+                                <th class="font-mono text-[9.5px] font-semibold tracking-[0.1em] uppercase text-fg-mute py-2.5 px-4 text-left">Balance</th>
                             </tr>
                         </thead>
                         <tbody>
-                            <template x-for="(m, i) in ledgerRows()" :key="i + m.date + m.amount">
-                                <tr class="border-b border-line-soft last:border-b-0 hover:bg-hover transition-colors duration-fast">
+                            <template x-for="(m, i) in ledgerRows()" :key="m.id ?? i">
+                                <tr class="align-middle border-b border-line-soft last:border-b-0 hover:bg-hover transition-colors duration-fast">
                                     <td class="py-3 px-4 font-mono text-[11.5px] text-fg-3 tabular-nums whitespace-nowrap" x-text="m.date"></td>
                                     <td class="py-3 px-4">
                                         <span class="inline-flex items-center gap-1.5 py-[3px] pl-1.5 pr-2.5 rounded-chip font-mono text-[10px] font-bold tracking-[0.05em] uppercase whitespace-nowrap"
@@ -682,9 +467,9 @@
                                         </span>
                                     </td>
                                     <td class="py-3 px-4 text-[12.5px] text-fg-2" x-text="m.desc"></td>
-                                    <td class="py-3 px-4 text-right font-mono text-[12.5px] font-semibold tabular-nums whitespace-nowrap"
+                                    <td class="py-3 px-4 text-left font-mono text-[12.5px] font-semibold tabular-nums whitespace-nowrap"
                                         :class="m.amount > 0 ? 'text-pnlup' : 'text-pnldown'" x-text="usdtSigned(m.amount)"></td>
-                                    <td class="py-3 px-4 text-right font-mono text-[12px] text-fg-3 tabular-nums whitespace-nowrap" x-text="usdt(m.balance)"></td>
+                                    <td class="py-3 px-4 text-left font-mono text-[12px] text-fg-3 tabular-nums whitespace-nowrap" x-text="usdt(m.balance)"></td>
                                 </tr>
                             </template>
                         </tbody>
@@ -724,5 +509,4 @@
 
     </div>
 
-    <style>[x-cloak] { display: none !important; }</style>
-</x-app-layout>
+    </x-app-layout>

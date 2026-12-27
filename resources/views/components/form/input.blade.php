@@ -14,7 +14,7 @@
 ])
 <div class="relative flex items-center" @if($secret) x-data="{ reveal: false }" @endif>
     <input @if($id) id="{{ $id }}" @endif
-           @if($secret) :type="reveal ? 'text' : 'password'" @else type="text" @endif
+           @if($secret) :type="reveal ? 'text' : 'password'" autocomplete="{{ $attributes->get('autocomplete', 'new-password') }}" @elseif($attributes->has('autocomplete')) type="text" autocomplete="{{ $attributes->get('autocomplete') }}" @else type="text" @endif
            x-model="{{ $model }}"
            @if($changed) @input="{{ $changed }}" @endif
            :disabled="{{ $disabledExpr }}"

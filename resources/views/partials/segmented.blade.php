@@ -2,17 +2,24 @@
      surrounding Alpine scope to expose filter / setFilter(). Params: $options. --}}
 <div x-data="{
         segHl: null,
+        _observer: null,
         measure() {
-            const el = this.$el.querySelector('[data-seg-active]');
+            const el = this.$root.querySelector('[data-seg-active]');
             this.segHl = el ? { left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight } : null;
         },
+        init() {
+            this.$nextTick(() => this.measure());
+            // Covers window resizes and a control first shown after being
+            // hidden. Released with the element, which pages swap often.
+            this._observer = new ResizeObserver(() => this.measure());
+            this._observer.observe(this.$root);
+            if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => this.measure());
+            this.$watch('filter', () => this.$nextTick(() => this.measure()));
+        },
+        destroy() {
+            this._observer?.disconnect();
+        },
      }"
-     x-init="
-        $nextTick(() => measure());
-        window.addEventListener('resize', () => measure());
-        if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => measure());
-        $watch('filter', () => $nextTick(() => measure()));
-     "
      class="relative inline-flex items-center h-[34px] bg-surface-3 border border-line rounded-control px-[3px] gap-0.5">
     <span aria-hidden="true"
           x-show="segHl"

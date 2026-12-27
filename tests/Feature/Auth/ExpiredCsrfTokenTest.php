@@ -45,6 +45,23 @@ it('bounces an expired sign-in back to the login page with the email kept and th
         ->and(session()->getOldInput('_token'))->toBeNull();
 });
 
+it('keeps no password or exchange key in the session after an expired form', function (): void {
+    $secrets = ['current_password', 'password', 'password_confirmation', 'api_key', 'api_secret', 'passphrase', 'private_key', 'secret', 'token'];
+    $request = Request::create('https://admin.kraite.test/password', 'POST', array_fill_keys($secrets, 'very-secret') + ['name' => 'Pat']);
+    $request->headers->set('referer', 'https://admin.kraite.test/profile');
+
+    renderExpiredToken($request);
+
+    expect(session()->getOldInput())->toBe(['name' => 'Pat']);
+});
+
+it('does not bounce to the same host on another scheme or port', function (string $referer): void {
+    $request = Request::create('https://admin.kraite.test/login', 'POST', ['email' => 'trader@kraite.com']);
+    $request->headers->set('referer', $referer);
+
+    expect(renderExpiredToken($request)->headers->get('Location'))->toBe(route('login'));
+})->with(['http://admin.kraite.test/login', 'https://admin.kraite.test:8443/login']);
+
 it('falls back to the login route when the expired submission carries no referer', function (): void {
     $request = Request::create('https://admin.kraite.test/forgot-password', 'POST', [
         'email' => 'trader@kraite.com',
@@ -79,10 +96,11 @@ it('leaves every other http error untouched', function (): void {
 });
 
 it('refreshes a sign-in page that has been sitting open, unless something is typed into it', function (): void {
-    $view = file_get_contents(resource_path('views/components/auth-layout.blade.php'));
+    config(['session.lifetime' => 45]);
+    $view = (string) $this->get('https://admin.kraite.test/login')->assertOk()->getContent();
 
     expect($view)
-        ->toContain('data-session-lifetime="{{ (int) config(\'session.lifetime\') }}"')
+        ->toContain('data-session-lifetime="45"')
         ->toContain('const staleAfterMs = Math.max(60000, lifetimeMinutes * 60000 - 120000);')
         ->toContain('if (document.hidden || ! isUntouched()) return;')
         ->toContain('if (event.persisted && isUntouched()) window.location.reload();');

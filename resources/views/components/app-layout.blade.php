@@ -1,7 +1,5 @@
 @props([
     'active' => 'dashboard',
-    'showBanner' => false,
-    'downAccount' => null,
 ])
 @php
     // Surface follows the route group, not the host: any `system.*` route is
@@ -37,16 +35,12 @@
 
     <div data-shell-main
          class="flex flex-col min-w-0 min-h-0 bg-[#07090b]"
-         x-data="{ contentDark: localStorage.getItem('kraite-content-theme') !== 'light' }"
-         x-init="$watch('contentDark', v => localStorage.setItem('kraite-content-theme', v ? 'dark' : 'light'))">
+         {{-- Pages read `contentDark` from here; the value itself lives in the theme store. --}}
+         x-data="{ get contentDark() { return this.$store.theme.contentDark } }">
 
         <div x-persist="top-bar" class="contents">
             <x-top-bar/>
         </div>
-
-        @if($showBanner && $downAccount)
-            <x-disconnect-banner :account="$downAccount"/>
-        @endif
 
         <div class="content flex-1 min-h-0 overflow-y-auto bg-canvas text-fg rounded-t-2xl relative z-[2] max-[640px]:rounded-t-xl"
              :data-theme="contentDark ? 'dark' : 'light'">

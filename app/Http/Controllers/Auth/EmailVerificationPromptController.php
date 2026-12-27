@@ -1,8 +1,11 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
+use App\Support\RoleHome;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
@@ -18,8 +21,6 @@ final class EmailVerificationPromptController extends Controller
             return view('auth.verify-email');
         }
 
-        $target = $request->user()->is_admin ? 'system.dashboard' : 'dashboard';
-
-        return redirect()->intended(route($target, absolute: false));
+        return RoleHome::redirectIntended($request, (bool) $request->user()->is_admin);
     }
 }

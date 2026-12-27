@@ -10,7 +10,12 @@ use App\Http\Controllers\NowPaymentsWebhookController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\ProjectionsController;
 use App\Http\Middleware\VerifyNowPaymentsSignature;
+use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
+use Illuminate\Cookie\Middleware\EncryptCookies;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Route;
+use Illuminate\View\Middleware\ShareErrorsFromSession;
 
 /*
 |--------------------------------------------------------------------------
@@ -29,6 +34,14 @@ Route::get('/', function () {
 // NOWPayments IPN webhook — public, signature-verified, CSRF-exempt.
 Route::post('/webhooks/payments', [NowPaymentsWebhookController::class, 'handle'])
     ->middleware(VerifyNowPaymentsSignature::class)
+    // A machine call: no session or cookies to create for it.
+    ->withoutMiddleware([
+        EncryptCookies::class,
+        AddQueuedCookiesToResponse::class,
+        StartSession::class,
+        ShareErrorsFromSession::class,
+        PreventRequestForgery::class,
+    ])
     ->name('webhooks.payments');
 
 /*
@@ -51,8 +64,6 @@ Route::domain(config('domains.admin'))->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'index'])->middleware(['auth', 'trader', 'verified'])->name('dashboard');
 
     Route::middleware(['auth', 'trader'])->group(function () {
-        Route::view('/2', 'prototypes.dashboard-v2')->name('dashboard.prototype');
-
         Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
         Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
         // Answer to the "you appear to be in <country>" offer. Both answers
@@ -68,7 +79,7 @@ Route::domain(config('domains.admin'))->group(function () {
         // engine's per-server workflow on one of the caller's own accounts.
         // Status polling reuses accounts.connectivity.status.
         Route::post('/dashboard/connectivity/test', [DashboardController::class, 'startConnectivity'])
-            ->middleware('throttle:6,1')
+            ->middleware('throttle:6,1,dashboard-connectivity-test')
             ->name('dashboard.connectivity.test');
 
         // Projections
@@ -78,8 +89,7 @@ Route::domain(config('domains.admin'))->group(function () {
         Route::get('/projections/yearly/data', [ProjectionsController::class, 'yearlyData'])->name('projections.yearly.data');
 
         // BSCS — Black Swan Composite Score: regime detection feature page.
-        // Read surface is public (educational + status). Override controls
-        // are operator-only and live on the console surface.
+        // Read surface for signed-in traders (educational + status).
         Route::get('/bscs', [BscsController::class, 'index'])->name('bscs');
         Route::get('/bscs/data', [BscsController::class, 'data'])->name('bscs.data');
 
@@ -89,13 +99,15 @@ Route::domain(config('domains.admin'))->group(function () {
         Route::get('/accounts/positions/history', [PositionsController::class, 'history'])->name('accounts.positions.history');
 
         Route::get('/accounts/edit', [AccountController::class, 'edit'])->name('accounts.edit');
-        Route::get('/accounts/edit/quotes', [AccountController::class, 'quotes'])->name('accounts.quotes');
+        Route::get('/accounts/edit/quotes', [AccountController::class, 'quotes'])
+            ->middleware('throttle:30,1,accounts-quotes')
+            ->name('accounts.quotes');
         Route::patch('/accounts/edit', [AccountController::class, 'update'])->name('accounts.update');
         Route::patch('/accounts/trading/disable', [AccountController::class, 'disableTrading'])->name('accounts.trading.disable');
         Route::patch('/accounts/connectivity/credentials', [AccountController::class, 'saveCredentials'])->name('accounts.connectivity.credentials');
-        Route::post('/accounts/connectivity/test', [AccountController::class, 'testConnectivity'])->middleware('throttle:10,1')->name('accounts.connectivity.test');
+        Route::post('/accounts/connectivity/test', [AccountController::class, 'testConnectivity'])->middleware('throttle:10,1,accounts-connectivity-test')->name('accounts.connectivity.test');
         Route::get('/accounts/connectivity/{blockUuid}', [AccountController::class, 'connectivityStatus'])
-            ->middleware('throttle:60,1')
+            ->middleware('throttle:60,1,accounts-connectivity')
             ->whereUuid('blockUuid')
             ->name('accounts.connectivity.status');
 
@@ -104,17 +116,20 @@ Route::domain(config('domains.admin'))->group(function () {
         Route::get('/billing', [BillingController::class, 'index'])->name('billing');
         Route::post('/billing/start-trading', [BillingController::class, 'startTrading'])->name('billing.start-trading');
         Route::post('/billing/subscription', [BillingController::class, 'changeSubscription'])->name('billing.subscription');
-        Route::post('/billing/topup', [BillingController::class, 'topUp'])->middleware('throttle:10,1')->name('billing.topup');
-        Route::get('/billing/min-amount', [BillingController::class, 'minAmount'])->middleware('throttle:30,1')->name('billing.min-amount');
-        Route::get('/billing/wallet-status', [BillingController::class, 'walletStatus'])->middleware('throttle:60,1')->name('billing.wallet-status');
+        Route::post('/billing/topup', [BillingController::class, 'topUp'])->middleware('throttle:10,1,billing-topup')->name('billing.topup');
+        Route::get('/billing/min-amount', [BillingController::class, 'minAmount'])->middleware('throttle:30,1,billing-min-amount')->name('billing.min-amount');
+        Route::get('/billing/wallet-status', [BillingController::class, 'walletStatus'])->middleware('throttle:60,1,billing-wallet-status')->name('billing.wallet-status');
     });
 
     // Signed shortcut from email — pre-fills amount + coin from the last
     // payment so the user doesn't retype anything. Bypasses the auth gate
     // because the signed URL itself is the authentication.
     Route::get('/billing/quick-topup', [BillingController::class, 'quickTopUp'])
-        ->middleware(['signed', 'throttle:5,1'])
+        ->middleware(['signed', 'throttle:10,1,quick-topup-open'])
         ->name('billing.quick-topup');
+    Route::post('/billing/quick-topup', [BillingController::class, 'createQuickTopUp'])
+        ->middleware(['signed', 'throttle:5,1,quick-topup-create'])
+        ->name('billing.quick-topup.create');
 });
 
 require __DIR__.'/console-web.php';

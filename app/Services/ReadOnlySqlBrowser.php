@@ -6,14 +6,19 @@ namespace App\Services;
 
 use Closure;
 use Illuminate\Database\Connection;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
+use Throwable;
 
 /**
  * @phpstan-type SqlPage array{results: array<int, array<string, mixed>>, columns: array<int, string>, duration: float, total: int, page: int, per_page: int, last_page: int}
  */
 final class ReadOnlySqlBrowser
 {
+    /** The database stops a workbench SELECT that runs longer than this. */
+    private const MAX_EXECUTION_MS = 5000;
+
     /**
      * @param  array<string, string|null>  $filters
      * @return SqlPage
@@ -30,13 +35,26 @@ final class ReadOnlySqlBrowser
         return $this->withinReadOnlyTransaction(
             fn (Connection $connection): array => $this->queryPage(
                 $connection,
-                "({$query}) AS _sql_editor_source",
+                // The newlines keep a trailing line comment from swallowing the wrapper.
+                "(\n{$query}\n) AS _sql_editor_source",
                 $whereClause,
                 $bindings,
                 $page,
                 $perPage,
             ),
         );
+    }
+
+    /** A message the person running the query can act on. */
+    public function explain(Throwable $exception): string
+    {
+        $driverCode = $exception instanceof QueryException ? (int) ($exception->errorInfo[1] ?? 0) : 0;
+
+        return match ($driverCode) {
+            1060 => 'Two result columns share a name. Give one of them an alias, for example accounts.id AS account_id.',
+            3024 => 'The query ran longer than '.intdiv(self::MAX_EXECUTION_MS, 1000).' seconds and was stopped. Narrow it with WHERE or LIMIT.',
+            default => $exception->getMessage(),
+        };
     }
 
     /**
@@ -52,12 +70,13 @@ final class ReadOnlySqlBrowser
         int $perPage,
     ): array {
         $startedAt = microtime(true);
-        $count = $connection->selectOne("SELECT COUNT(*) AS aggregate FROM {$source}{$whereClause}", $bindings);
+        $select = 'SELECT /*+ MAX_EXECUTION_TIME('.self::MAX_EXECUTION_MS.') */';
+        $count = $connection->selectOne("{$select} COUNT(*) AS aggregate FROM {$source}{$whereClause}", $bindings);
         $total = (int) ($count?->aggregate ?? 0);
         $lastPage = max(1, (int) ceil($total / $perPage));
         $currentPage = min($page, $lastPage);
         $offset = ($currentPage - 1) * $perPage;
-        $rows = $connection->select("SELECT * FROM {$source}{$whereClause} LIMIT {$perPage} OFFSET {$offset}", $bindings);
+        $rows = $connection->select("{$select} * FROM {$source}{$whereClause} LIMIT {$perPage} OFFSET {$offset}", $bindings);
         $results = array_map(static fn (object $row): array => (array) $row, $rows);
 
         return [
@@ -105,7 +124,10 @@ final class ReadOnlySqlBrowser
 
         $structuralSql = ltrim($this->withoutQuotedContentOrComments($query));
         $this->assertSelectQuery($query, $structuralSql);
-        $this->assertSafeSelectOperations($structuralSql);
+        $this->assertSafeSelectOperations(
+            $structuralSql,
+            $this->withoutQuotedContentOrComments($query, keepQuotedNames: true),
+        );
 
         return $query;
     }
@@ -121,22 +143,23 @@ final class ReadOnlySqlBrowser
         }
     }
 
-    private function assertSafeSelectOperations(string $structuralSql): void
+    private function assertSafeSelectOperations(string $structuralSql, string $sqlWithNames): void
     {
         if (preg_match('/\bINTO\s+(?:OUTFILE|DUMPFILE)\b/i', $structuralSql) === 1) {
             throw new InvalidArgumentException('File-writing SELECT statements are not allowed.');
         }
 
-        if (preg_match('/\bFOR\s+UPDATE\b|\bLOCK\s+IN\s+SHARE\s+MODE\b/i', $structuralSql) === 1) {
+        if (preg_match('/\bFOR\s+(?:UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b/i', $structuralSql) === 1) {
             throw new InvalidArgumentException('Locking SELECT statements are not allowed.');
         }
 
-        if (preg_match('/\b(?:LOAD_FILE|GET_LOCK|RELEASE_LOCK|SLEEP|BENCHMARK)\s*\(/i', $structuralSql) === 1) {
+        // A function called by its quoted name runs just the same.
+        if (preg_match('/\b(?:LOAD_FILE|GET_LOCK|RELEASE_LOCK|SLEEP|BENCHMARK)\s*\(/i', $sqlWithNames) === 1) {
             throw new InvalidArgumentException('This SELECT function is not allowed in the inspection workspace.');
         }
     }
 
-    private function withoutQuotedContentOrComments(string $query): string
+    private function withoutQuotedContentOrComments(string $query, bool $keepQuotedNames = false): string
     {
         $length = strlen($query);
         $sanitized = '';
@@ -145,7 +168,11 @@ final class ReadOnlySqlBrowser
         for ($index = 0; $index < $length; $index++) {
             $character = $query[$index];
             $next = $index + 1 < $length ? $query[$index + 1] : '';
-            [$replacement, $offset, $state] = $this->scanSqlCharacter($state, $character, $next);
+            $after = substr($query, $index + 2, 2);
+            [$replacement, $offset, $state] = $this->scanSqlCharacter($state, $character, $next, $after);
+            if ($keepQuotedNames && $state === '`' && $character !== '`') {
+                $replacement = substr($query, $index, 1 + $offset);
+            }
             $sanitized .= $replacement;
             $index += $offset;
         }
@@ -154,7 +181,7 @@ final class ReadOnlySqlBrowser
     }
 
     /** @return array{string, int, string} */
-    private function scanSqlCharacter(string $state, string $character, string $next): array
+    private function scanSqlCharacter(string $state, string $character, string $next, string $after): array
     {
         if ($state === 'line-comment') {
             return $this->scanLineComment($character);
@@ -166,7 +193,7 @@ final class ReadOnlySqlBrowser
             return $this->scanQuotedContent($state, $character, $next);
         }
 
-        return $this->scanSqlContent($character, $next);
+        return $this->scanSqlContent($character, $next, $after);
     }
 
     /** @return array{string, int, string} */
@@ -188,7 +215,8 @@ final class ReadOnlySqlBrowser
     /** @return array{string, int, string} */
     private function scanQuotedContent(string $quote, string $character, string $next): array
     {
-        if ($character === '\\') {
+        // Backslash escapes exist inside strings, never inside a quoted name.
+        if ($character === '\\' && $quote !== '`') {
             return $next !== '' ? ['  ', 1, $quote] : [' ', 0, $quote];
         }
         if ($character === $quote) {
@@ -199,9 +227,9 @@ final class ReadOnlySqlBrowser
     }
 
     /** @return array{string, int, string} */
-    private function scanSqlContent(string $character, string $next): array
+    private function scanSqlContent(string $character, string $next, string $after): array
     {
-        $comment = $this->commentStart($character, $next);
+        $comment = $this->commentStart($character, $next, $after);
         if ($comment !== null) {
             return $comment;
         }
@@ -213,24 +241,30 @@ final class ReadOnlySqlBrowser
     }
 
     /** @return array{string, int, string}|null */
-    private function commentStart(string $character, string $next): ?array
+    private function commentStart(string $character, string $next, string $after): ?array
     {
-        if ($this->startsDoubleDashComment($character, $next)) {
+        if ($this->startsDoubleDashComment($character, $next, $after)) {
             return ['  ', 1, 'line-comment'];
         }
         if ($character === '#') {
             return [' ', 0, 'line-comment'];
         }
         if ($character === '/' && $next === '*') {
+            // MySQL runs the inside of /*! */, /*M! */ and /*+ */ comments.
+            if (preg_match('/\A(?:!|\+|M!)/i', $after) === 1) {
+                throw new InvalidArgumentException('Executable comments and optimizer hints are not allowed.');
+            }
+
             return ['  ', 1, 'block-comment'];
         }
 
         return null;
     }
 
-    private function startsDoubleDashComment(string $character, string $next): bool
+    /** MySQL reads "--" as a comment only before whitespace, a control character or the end. */
+    private function startsDoubleDashComment(string $character, string $next, string $after): bool
     {
-        return $character === '-' && $next === '-';
+        return $character === '-' && $next === '-' && ($after === '' || ord($after[0]) <= 32);
     }
 
     /**

@@ -10,6 +10,7 @@ use App\Http\Requests\Api\V1\NotificationHistoryRequest;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Kraite\Core\Models\AppPushDevice;
 use Kraite\Core\Models\NotificationLog;
@@ -32,12 +33,12 @@ final class NotificationController extends Controller
     {
         $history = $this->historyFor((int) $request->user()->id);
         $unreadCount = (clone $history)->whereNull('opened_at')->count();
-        $pendingNotification = $this->pendingNotificationFor($history, $unreadCount);
-        $notifications = $history
+        $notifications = (clone $history)
             ->select(self::NOTIFICATION_COLUMNS)
             ->orderByDesc('sent_at')
             ->orderByDesc('id')
             ->cursorPaginate(self::PAGE_SIZE);
+        $pendingNotification = $this->pendingNotificationFor($history, $unreadCount, collect($notifications->items()));
 
         return response()->json([
             'data' => [
@@ -73,17 +74,23 @@ final class NotificationController extends Controller
             ->where('channel', 'app');
     }
 
-    /** @param Builder<NotificationLog> $history */
-    private function pendingNotificationFor(Builder $history, int $unreadCount): ?NotificationLog
+    /**
+     * The single unread event, taken from the page already read when it is there.
+     *
+     * @param  Builder<NotificationLog>  $history
+     * @param  Collection<int, NotificationLog>  $page
+     */
+    private function pendingNotificationFor(Builder $history, int $unreadCount, Collection $page): ?NotificationLog
     {
-        return $unreadCount === 1
-            ? (clone $history)
+        if ($unreadCount !== 1) {
+            return null;
+        }
+
+        return $page->first(fn (NotificationLog $log): bool => $log->opened_at === null)
+            ?? (clone $history)
                 ->whereNull('opened_at')
                 ->select(self::NOTIFICATION_COLUMNS)
-                ->orderByDesc('sent_at')
-                ->orderByDesc('id')
-                ->first()
-            : null;
+                ->first();
     }
 
     /** @param list<string> $eventIds */
@@ -103,14 +110,34 @@ final class NotificationController extends Controller
     /** @param list<string> $eventIds */
     private function markMatchingNotificationsRead(array $eventIds, int $userId): void
     {
-        $this->historyFor($userId)
+        // Matched here rather than in SQL: the app sends back the id it was
+        // served, which is the row's own uuid when the stored content has none
+        // or is not readable JSON.
+        $matching = $this->historyFor($userId)
             ->whereNull('opened_at')
-            ->where(function (Builder $query) use ($eventIds): void {
-                foreach ($eventIds as $eventId) {
-                    $query->orWhere('content_dump->id', $eventId);
-                }
-            })
+            ->select(['id', 'uuid', 'content_dump'])
+            ->lazyById()
+            ->filter(fn (NotificationLog $log): bool => in_array($this->identifierFor($log), $eventIds, true))
+            ->map(fn (NotificationLog $log): int => $log->id)
+            ->values()
+            ->all();
+
+        $this->historyFor($userId)
+            ->whereIn('id', $matching)
             ->update(['opened_at' => now()]);
+    }
+
+    private function identifierFor(NotificationLog $log): string
+    {
+        return $this->stringValue(Arr::get($this->contentFor($log), 'id')) ?? $log->uuid;
+    }
+
+    /** @return array<mixed> */
+    private function contentFor(NotificationLog $log): array
+    {
+        $content = json_decode($log->content_dump ?? '{}', associative: true);
+
+        return is_array($content) ? $content : [];
     }
 
     /**
@@ -118,11 +145,10 @@ final class NotificationController extends Controller
      */
     private function serialize(NotificationLog $log): array
     {
-        $content = json_decode($log->content_dump ?? '{}', associative: true);
-        $content = is_array($content) ? $content : [];
+        $content = $this->contentFor($log);
 
         return [
-            'id' => $this->stringValue(Arr::get($content, 'id')) ?? $log->uuid,
+            'id' => $this->identifierFor($log),
             'canonical' => $log->canonical,
             'title' => $this->stringValue(Arr::get($content, 'title')) ?? 'Kraite notification',
             'body' => $this->stringValue(Arr::get($content, 'pushoverMessage'))

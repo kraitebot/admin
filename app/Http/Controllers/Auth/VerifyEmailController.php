@@ -1,8 +1,11 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
+use App\Support\RoleHome;
 use Illuminate\Auth\Events\Verified;
 use Illuminate\Foundation\Auth\EmailVerificationRequest;
 use Illuminate\Http\RedirectResponse;
@@ -14,18 +17,17 @@ final class VerifyEmailController extends Controller
      */
     public function __invoke(EmailVerificationRequest $request): RedirectResponse
     {
-        $target = $request->user()->is_admin
-            ? route('system.dashboard', absolute: false)
-            : route('dashboard', absolute: false).'?verified=1';
+        $isAdmin = (bool) $request->user()->is_admin;
+        $target = RoleHome::path($isAdmin).($isAdmin ? '' : '?verified=1');
 
         if ($request->user()->hasVerifiedEmail()) {
-            return redirect()->intended($target);
+            return RoleHome::redirectIntended($request, $isAdmin, $target);
         }
 
         if ($request->user()->markEmailAsVerified()) {
             event(new Verified($request->user()));
         }
 
-        return redirect()->intended($target);
+        return RoleHome::redirectIntended($request, $isAdmin, $target);
     }
 }

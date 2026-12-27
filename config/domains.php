@@ -22,7 +22,11 @@ declare(strict_types=1);
 |
 */
 
+// Local hosts are the defaults. Production has none: a missing setting stops the
+// site with a message instead of binding it to the wrong host.
+$local = env('APP_ENV') !== 'production';
+
 return [
-    'admin' => env('ADMIN_DOMAIN', 'admin.kraite.test'),
-    'api' => env('API_DOMAIN', 'api.kraite.com'),
+    'admin' => env('ADMIN_DOMAIN', $local ? 'admin.kraite.test' : null),
+    'api' => env('API_DOMAIN', $local ? 'api.kraite.test' : null),
 ];

@@ -1,10 +1,24 @@
 import './livewire-config';
 import { Livewire, Alpine } from '../../vendor/livewire/livewire/dist/livewire.esm';
+import { createThemeStore } from './theme';
+import { installPageFade } from './page-fade';
+import './pages/system-dashboard';
+import './pages/system-infra';
+import './pages/system-positions';
+import './pages/backtesting';
+import './pages/trader-dashboard';
+import './pages/projections';
+import './pages/billing';
+import './pages/engine';
+import './pages/account-positions';
+import './pages/sql-workbench';
 
 // NOTE: no separate @alpinejs/* plugin imports — Livewire's bundle already
 // registers collapse, persist, morph, focus, etc. on start. Adding our own
 // copies would double-register them.
 window.Alpine = Alpine;
+
+Alpine.store('theme', createThemeStore(window.localStorage));
 
 // ---------------------------------------------------------------------------
 // Rail active state — a GLOBAL Alpine store + module-level handlers, NOT
@@ -64,11 +78,18 @@ Alpine.store('help', {
     renderMd(src) {
         if (!src) return '';
         const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        const inl = (t) => esc(t)
-            .replace(/`([^`]+)`/g, '<code class="font-mono text-[11.5px] px-1 py-[1px] rounded-r2 bg-surface-3 text-accent">$1</code>')
-            .replace(/\*\*([^*]+)\*\*/g, '<strong class="font-semibold text-fg-1">$1</strong>')
-            .replace(/(^|[^*])\*([^*]+)\*/g, '$1<em class="italic text-fg-2">$2</em>')
-            .replace(/_([^_]+)_/g, '<em class="italic text-fg-mute">$1</em>');
+        // Text inside backticks is code: set aside while the emphasis marks are
+        // applied, so an underscore in a name never turns into italics.
+        const inl = (t) => {
+            const codes = [];
+
+            return esc(t)
+                .replace(/`([^`]+)`/g, (_, code) => '\u0000' + (codes.push(code) - 1) + '\u0000')
+                .replace(/\*\*([^*]+)\*\*/g, '<strong class="font-semibold text-fg-1">$1</strong>')
+                .replace(/(^|[^*])\*([^*]+)\*/g, '$1<em class="italic text-fg-2">$2</em>')
+                .replace(/_([^_]+)_/g, '<em class="italic text-fg-mute">$1</em>')
+                .replace(/\u0000(\d+)\u0000/g, (_, i) => '<code class="font-mono text-[11.5px] px-1 py-[1px] rounded-r2 bg-surface-3 text-accent">' + codes[i] + '</code>');
+        };
         const li = (body) => {
             const m = body.match(/^\*\*([^*]+?):?\*\*\s*[—–:-]?\s*([\s\S]*)$/);
             if (m && m[2].trim()) {
@@ -192,64 +213,12 @@ if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(railSyncFromUrl);
 }
 
-// ---------------------------------------------------------------------------
-// SPA navigation fade — wire:navigate swaps the <body>; the shell (rail,
-// top bar, footer) survives via @persist, so only the content column visibly
-// changes. Sequence per click: fade the .content out (160ms), then let
-// Livewire perform the swap, then snap the fresh .content to opacity 0 and
-// release it so it fades in. History (back/forward) pops skip the out-fade —
-// cancelling those would desync the URL — and only fade in.
-// ---------------------------------------------------------------------------
-const FADE_MS = 160;
-let fadingNavigate = false;
-
-document.addEventListener('livewire:navigate', (event) => {
-    if (fadingNavigate || event.detail.history) {
-        return; // second pass (our own re-trigger) or back/forward: swap now
-    }
-
-    const content = document.querySelector('.content');
-    if (!content) {
-        return;
-    }
-
-    event.preventDefault();
-    fadingNavigate = true;
-    content.style.opacity = '0';
-    setTimeout(() => Livewire.navigate(event.detail.url.href), FADE_MS);
-});
-
-document.addEventListener('livewire:navigating', (event) => {
-    // Snap the incoming .content to opacity 0 inside the swap, BEFORE the
-    // browser paints the new page — without this the new page flashes fully
-    // opaque for a frame, which reads as the whole viewport (shell included)
-    // blinking instead of a content-only fade.
-    event.detail.onSwap(() => {
-        const content = document.querySelector('.content');
-        if (!content) {
-            return;
-        }
-        content.style.transition = 'none';
-        content.style.opacity = '0';
-    });
-});
-
-document.addEventListener('livewire:navigated', () => {
-    fadingNavigate = false;
-
-    const content = document.querySelector('.content');
-    if (!content) {
-        return;
-    }
-
-    // Release the swap-time snap on the next frame so the CSS transition
-    // carries the fresh content from 0 to 1.
-    requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-            content.style.transition = '';
-            content.style.opacity = '';
-        });
-    });
+// SPA navigation fade; the mechanics live in page-fade.js. A page request
+// that fails leaves the old page, so the rail is re-read from the address.
+installPageFade({
+    doc: document,
+    navigate: (url) => Livewire.navigate(url),
+    onStranded: () => railSyncFromUrl(),
 });
 
 // ---------------------------------------------------------------------------
@@ -350,6 +319,7 @@ window.acctCard = (init) => ({
     phase: init.hasCredentials ? 'idle' : 'empty',
     hasCredentials: init.hasCredentials,
     isActive: init.isActive,
+    note: init.note,
     subscriptionActive: init.subscriptionActive,
     openPositionsCount: init.openPositionsCount,
     hasOpenPositions: init.openPositionsCount > 0,
@@ -357,6 +327,12 @@ window.acctCard = (init) => ({
     creds: { key: '', secret: '', pass: '' },
     rows: init.servers.map((server) => ({ ...server, status: 'idle' })),
     cfg: { ...init.cfg },
+    savedCanTrade: init.cfg.canTrade,
+    resumesTradingOnSuccess: init.resumesTradingOnSuccess,
+    quoteAssets: [],
+    quotesState: 'idle',
+    connNotice: null,
+    _destroyed: false,
     cfgSaved: 'idle',
     cfgError: null,
     stopTradingOpen: false,
@@ -415,12 +391,14 @@ window.acctCard = (init) => ({
 
         return this.cfg.canTrade || (this.subscriptionActive && this.connectionUsable());
     },
+    // What the header, pill and status say follows the stored flag; the form
+    // switch may hold a change that is not saved yet.
     tradingDisabled() {
-        return this.hasCredentials && (!this.cfg.canTrade || !this.isActive || !this.subscriptionActive);
+        return this.hasCredentials && (!this.savedCanTrade || !this.isActive || !this.subscriptionActive);
     },
     tradingActive() {
         return this.hasCredentials
-            && this.cfg.canTrade
+            && this.savedCanTrade
             && this.isActive
             && this.subscriptionActive
             && this.connectionUsable();
@@ -444,8 +422,33 @@ window.acctCard = (init) => ({
         if (this.cfg.canTrade) {
             return 'Turn off Can trade to change this quote.';
         }
+        if (this.quotesState === 'failed') {
+            return 'Could not read the exchange’s currencies. Showing the saved choice.';
+        }
 
         return defaultText;
+    },
+    quoteOptions() {
+        return [...new Set([...init.quotes, ...this.quoteAssets])];
+    },
+    async loadQuotes() {
+        if (this.quotesState !== 'idle' || !this.hasCredentials || this.quotesLocked()) {
+            return;
+        }
+
+        this.quotesState = 'loading';
+        const response = await window.hubUiFetch(`${init.urls.quotes}?account_id=${init.accountId}`, { method: 'GET' });
+        if (this._destroyed) {
+            return;
+        }
+
+        if (!response.ok || response.data.unavailable) {
+            this.quotesState = 'failed';
+            return;
+        }
+
+        this.quoteAssets = response.data.assets || [];
+        this.quotesState = 'loaded';
     },
     async requestCanTradeToggle() {
         if (!this.canChangeTrading()) {
@@ -477,6 +480,9 @@ window.acctCard = (init) => ({
             },
         });
 
+        if (this._destroyed) {
+            return;
+        }
         this.tradingToggleSaving = false;
 
         if (!response.ok) {
@@ -486,6 +492,9 @@ window.acctCard = (init) => ({
         }
 
         this.cfg.canTrade = response.data.account.can_trade;
+        this.savedCanTrade = response.data.account.can_trade;
+        // A stop by the trader is never undone by a later successful test.
+        this.resumesTradingOnSuccess = false;
     },
     connectedCount() {
         return this.rows.filter((server) => server.status === 'connected').length;
@@ -507,7 +516,7 @@ window.acctCard = (init) => ({
             return { kind: 'disabled', c: 'var(--warn)', t: 'Not trading', pulse: false };
         }
         if (this.phase === 'ok') {
-            return this.cfg.canTrade
+            return this.savedCanTrade && this.isActive
                 ? { kind: 'saved', c: 'var(--pnl-up-fg)', t: 'Trading enabled', pulse: false }
                 : { kind: 'disabled', c: 'var(--warn)', t: 'Not trading', pulse: false };
         }
@@ -580,7 +589,7 @@ window.acctCard = (init) => ({
             return this.testedMode === 'replacement' ? 'Save keys (trading stays off)' : 'Apply result (trading off)';
         }
 
-        if (!this.subscriptionActive) {
+        if (!this.subscriptionActive || !this.resumesTradingOnSuccess) {
             return this.testedMode === 'replacement' ? 'Save connection' : 'Apply connection result';
         }
 
@@ -610,6 +619,7 @@ window.acctCard = (init) => ({
         this.rows = init.servers.map((server) => ({ ...server, status: 'idle' }));
     },
     destroy() {
+        this._destroyed = true;
         if (this._pollTimer) {
             clearTimeout(this._pollTimer);
         }
@@ -632,6 +642,7 @@ window.acctCard = (init) => ({
 
         this.phase = 'testing';
         this.connError = null;
+        this.connNotice = null;
         this.connDone = false;
         this.blockUuid = null;
         this.testedBlockUuid = null;
@@ -645,6 +656,9 @@ window.acctCard = (init) => ({
             },
         });
 
+        if (this._destroyed) {
+            return;
+        }
         if (!response.ok) {
             this.phase = this.hasCredentials ? 'idle' : 'empty';
             this.connError = response.data?.error || 'Could not start the connectivity test.';
@@ -673,7 +687,7 @@ window.acctCard = (init) => ({
             { signal: AbortSignal.timeout(8000) },
         );
 
-        if (this.blockUuid !== blockUuid) {
+        if (this._destroyed || this.blockUuid !== blockUuid) {
             return;
         }
 
@@ -685,7 +699,7 @@ window.acctCard = (init) => ({
                 this.testedBlockUuid = blockUuid;
                 return;
             }
-        } else if (response.status >= 400 && response.status < 500) {
+        } else if (response.status >= 400 && response.status < 500 && response.status !== 429) {
             this.phase = this.hasCredentials ? 'idle' : 'empty';
             this.blockUuid = null;
             this.testedMode = null;
@@ -713,6 +727,9 @@ window.acctCard = (init) => ({
             },
         });
 
+        if (this._destroyed) {
+            return;
+        }
         this.connSaving = false;
 
         if (!response.ok) {
@@ -722,9 +739,17 @@ window.acctCard = (init) => ({
 
         this.hasCredentials = response.data.account.has_credentials;
         this.isActive = response.data.account.is_active;
+        this.note = response.data.account.disabled_reason || (this.isActive ? 'Active' : 'Inactive');
         this.connectivityHealth = { ...response.data.account.connectivity_health };
         this.cfg.canTrade = response.data.account.can_trade;
-        this.phase = response.data.account.can_trade ? 'ok' : 'fail';
+        this.savedCanTrade = response.data.account.can_trade;
+        this.resumesTradingOnSuccess = response.data.account.resumes_trading_on_success;
+        this.connNotice = response.data.message || null;
+        this.quotesState = 'idle';
+        // The saved result stays what the test said; stored health can only withhold "passed".
+        if (this.phase !== 'fail') {
+            this.phase = this.connectivityHealth.kind === 'healthy' ? 'ok' : 'idle';
+        }
         this.creds = { key: '', secret: '', pass: '' };
         this.testedBlockUuid = null;
         this.testedMode = null;
@@ -738,7 +763,7 @@ window.acctCard = (init) => ({
         }, 1900);
     },
     async saveCfg() {
-        if (this.configLocked() || this.cfgSaved !== 'idle') {
+        if (this.configLocked() || this.cfgSaved !== 'idle' || this.tradingToggleSaving) {
             return;
         }
 
@@ -752,7 +777,9 @@ window.acctCard = (init) => ({
                 name: this.cfg.cfgName,
                 portfolio_quote: this.cfg.pq,
                 trading_quote: this.cfg.tq,
-                ...(this.subscriptionActive ? { can_trade: this.cfg.canTrade } : {}),
+                // Only a change the trader made is sent: a stale tab must not
+                // turn trading back on.
+                ...(this.subscriptionActive && this.cfg.canTrade !== this.savedCanTrade ? { can_trade: this.cfg.canTrade } : {}),
                 profit_percentage: this.cfg.pt,
                 stop_market_initial_percentage: this.cfg.sl,
                 total_positions_long: this.cfg.sL,
@@ -764,6 +791,9 @@ window.acctCard = (init) => ({
             },
         });
 
+        if (this._destroyed) {
+            return;
+        }
         if (!response.ok) {
             this.cfgSaved = 'idle';
             const errors = response.data?.errors;
@@ -774,6 +804,7 @@ window.acctCard = (init) => ({
         }
 
         this.cfg.canTrade = response.data.account.can_trade;
+        this.savedCanTrade = response.data.account.can_trade;
         this.cfg.pq = response.data.account.portfolio_quote;
         this.cfg.tq = response.data.account.trading_quote;
         this.subscriptionActive = response.data.account.subscription_active;

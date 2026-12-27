@@ -5,11 +5,12 @@ declare(strict_types=1);
 use App\Models\User;
 use App\Services\YearlyProjectionPlanner;
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Schema\Blueprint;
+use Kraite\Core\Support\Financial\ProjectionCompounder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Kraite\Core\Models\Account;
 use Kraite\Core\Support\Financial\AccountFinancials;
+use Tests\Support\CoreSchema;
 
 /**
  * Projections feed — realized daily revenue + observed daily-rate scenarios
@@ -19,32 +20,7 @@ use Kraite\Core\Support\Financial\AccountFinancials;
 beforeEach(function (): void {
     $this->travelTo(CarbonImmutable::parse('2026-07-23 12:00:00'));
 
-    Schema::create('api_systems', function (Blueprint $t): void {
-        $t->id();
-        $t->string('name')->nullable();
-    });
-    Schema::create('accounts', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('user_id');
-        $t->unsignedBigInteger('api_system_id');
-        $t->string('name')->nullable();
-        $t->timestamps();
-        $t->softDeletes();
-    });
-    Schema::create('positions', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('account_id');
-        $t->string('status');
-        $t->decimal('pnl', 20, 8)->nullable();
-        $t->timestamp('closed_at')->nullable();
-        $t->timestamps();
-    });
-    Schema::create('account_balance_history', function (Blueprint $t): void {
-        $t->id();
-        $t->unsignedBigInteger('account_id');
-        $t->decimal('total_wallet_balance', 20, 5)->default(0);
-        $t->timestamps();
-    });
+    CoreSchema::create('api_systems', 'accounts', 'positions', 'account_balance_history');
 });
 
 afterEach(function (): void {
@@ -576,21 +552,9 @@ it('renders the yearly outlook and nested monthly and yearly navigation', functi
         ->assertSee(route('projections.yearly.data'), false);
 });
 
-it('builds the monthly return from delivered plus projected, never balance over balance', function (): void {
-    $view = file_get_contents(resource_path('views/projections.blade.php'));
-
-    expect($view)
-        // Server-side realized rate feeds both the headline and the REAL split.
-        ->toContain('const realizedPct = (f.realized_roi_pct != null) ? parseFloat(f.realized_roi_pct) : null;')
-        ->toContain('const realPct = m.realizedPct || 0;')
-        ->toContain('monthlyPct = ((1 + (realizedPct || 0) / 100) * (S0 ? endBal / S0 : 1) - 1) * 100;')
-        // The old wallet-over-wallet forms would fold a deposit into "return".
-        ->not->toContain('(m.S0 / m.startedAt - 1) * 100')
-        ->not->toContain('monthlyPct: (endBal != null && startedAt) ? (endBal / startedAt - 1) * 100 : 0');
-});
-
 it('states the account plainly when there is nothing to switch between', function (): void {
-    $view = file_get_contents(resource_path('views/projections.blade.php'));
+    [$userId] = seedProjectionAccount();
+    $view = (string) $this->actingAs(User::findOrFail($userId))->get('https://admin.kraite.test/projections')->assertSuccessful()->getContent();
 
     expect($view)
         // Single account: same identity, no dropdown affordance.
@@ -599,3 +563,39 @@ it('states the account plainly when there is nothing to switch between', functio
         // The picker itself only renders when a choice exists.
         ->toContain('<template x-if="accts.length > 1">');
 });
+
+it('gives every yearly milestone the same wallet as compounding straight from today', function (string $today): void {
+    $now = CarbonImmutable::parse($today);
+    $outlook = app(YearlyProjectionPlanner::class)->plan(
+        currentWallet: '1234.56789012',
+        scenarios: [
+            'pessimistic_pct' => '-0.00123456',
+            'neutral_pct' => '0.00271828',
+            'optimistic_pct' => '0.00987654',
+            'days_observed' => 3,
+        ],
+        now: $now,
+        years: 7,
+    );
+
+    foreach ($outlook['scenarios'] as $scenario) {
+        expect($scenario['milestones'])->toHaveCount(7);
+
+        foreach ($scenario['milestones'] as $offset => $milestone) {
+            $target = $now->setYear($now->year + $offset)->endOfYear();
+
+            expect($milestone['end_wallet'])->toBe(ProjectionCompounder::compoundWallet(
+                currentWallet: '1234.56789012',
+                dailyPct: $scenario['daily_pct'],
+                from: $now,
+                until: $target,
+            ))
+                ->and($milestone['end_date'])->toBe(($now->year + $offset).'-12-31')
+                ->and($milestone['days'])->toBe((int) $now->startOfDay()->diffInDays($target->startOfDay()));
+        }
+    }
+})->with([
+    'mid year' => ['2026-07-23 12:00:00'],
+    'leap day' => ['2028-02-29 08:00:00'],
+    'last day of the year' => ['2026-12-31 18:00:00'],
+]);

@@ -2,44 +2,18 @@
 
 declare(strict_types=1);
 
-use App\Http\Controllers\DashboardController;
+use App\Services\Dashboard\DashboardPayload;
 use App\Models\User;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Tests\Support\CoreSchema;
 
 /**
  * The offer has to reach the trader and their answer has to stick — on the
  * web dashboard and on the phone, both reading the country the CDN edge saw.
  */
 beforeEach(function (): void {
-    Schema::create('api_systems', function (Blueprint $table): void {
-        $table->id();
-        $table->string('name')->nullable();
-    });
-    Schema::create('accounts', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('user_id');
-        $table->unsignedBigInteger('api_system_id');
-        $table->string('name')->nullable();
-        $table->dateTime('incomes_synced_from')->nullable();
-        $table->timestamps();
-        $table->softDeletes();
-    });
-    Schema::create('positions', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->string('status');
-        $table->decimal('pnl', 20, 8)->nullable();
-        $table->timestamp('closed_at')->nullable();
-        $table->timestamps();
-    });
-    Schema::create('account_balance_history', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->decimal('total_wallet_balance', 20, 8)->default(0);
-        $table->timestamps();
-    });
+    CoreSchema::create('api_systems', 'accounts', 'positions', 'account_balance_history');
 });
 
 afterEach(function (): void {
@@ -69,8 +43,7 @@ it('offers the switch when the edge sees a new country', function (): void {
     $this->actingAs($user);
     request()->headers->set('CF-IPCountry', 'PT');
 
-    $hint = (new ReflectionMethod(DashboardController::class, 'dayBasisHint'))
-        ->invoke(new DashboardController);
+    $hint = app(DashboardPayload::class)->dayBasisHint();
 
     expect($hint)->toMatchArray([
         'country_code' => 'PT',
@@ -85,24 +58,15 @@ it('says nothing once that country has been answered', function (): void {
     $this->actingAs(travellingTrader(hintedCountry: 'PT'));
     request()->headers->set('CF-IPCountry', 'PT');
 
-    expect((new ReflectionMethod(DashboardController::class, 'dayBasisHint'))->invoke(new DashboardController))
+    expect(app(DashboardPayload::class)->dayBasisHint())
         ->toBeNull();
 });
 
 it('says nothing when the request never passed through the edge', function (): void {
     $this->actingAs(travellingTrader());
 
-    expect((new ReflectionMethod(DashboardController::class, 'dayBasisHint'))->invoke(new DashboardController))
+    expect(app(DashboardPayload::class)->dayBasisHint())
         ->toBeNull();
-});
-
-it('carries the offer on both the browser and the phone payloads', function (): void {
-    $controller = file_get_contents(app_path('Http/Controllers/DashboardController.php'));
-    $browser = substr($controller, (int) strpos($controller, 'private function payload('), 900);
-    $phone = substr($controller, (int) strpos($controller, 'public function mobilePayload('), 900);
-
-    expect($browser)->toContain("'day_basis_hint' => \$this->dayBasisHint()")
-        ->and($phone)->toContain("'day_basis_hint' => \$this->dayBasisHint()");
 });
 
 it('switches the basis when the trader accepts', function (): void {

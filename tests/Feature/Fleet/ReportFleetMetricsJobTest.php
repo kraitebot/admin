@@ -41,7 +41,7 @@ it('writes one snapshot without rescheduling itself', function (): void {
 it('logs a failed write without creating an unscheduled retry loop', function (): void {
     Bus::fake();
     Log::shouldReceive('channel')->andReturnSelf();
-    Log::shouldReceive('error')->andReturnNull();
+    Log::shouldReceive('error')->once();
 
     $conn = Mockery::mock(Connection::class);
     $conn->shouldReceive('setex')->andThrow(new RuntimeException('redis down'));

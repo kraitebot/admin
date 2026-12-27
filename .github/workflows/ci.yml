@@ -39,14 +39,26 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Checkout local packages
+      # Path packages sit beside the checkout, where composer.json expects them,
+      # at the exact commits composer.lock records.
+      - name: Checkout local packages at their locked versions
+        env:
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
         run: |
-          git clone --depth 1 https://github.com/kraitebot/core.git packages/kraitebot/core
-          git clone --depth 1 https://github.com/brunocfalcao/ai-bridge.git packages/brunocfalcao/ai-bridge
-          git clone --depth 1 https://github.com/brunocfalcao/hub-ui.git packages/brunocfalcao/hub-ui
-          git clone --depth 1 https://github.com/brunocfalcao/step-dispatcher.git packages/brunocfalcao/step-dispatcher
-          git clone --depth 1 https://github.com/brunocfalcao/laravel-helpers.git packages/brunocfalcao/laravel-helpers
-          git clone --depth 1 https://github.com/brunocfalcao/laravel-zepto-mail-api-driver.git packages/brunocfalcao/laravel-zepto-mail-api-driver
+          if [ -n "$PACKAGES_TOKEN" ]; then
+            git config --global url."https://x-access-token:${PACKAGES_TOKEN}@github.com/".insteadOf "https://github.com/"
+          fi
+
+          checkout_locked() {
+            reference=$(jq -r --arg name "$1" '[.packages[], ."packages-dev"[]] | map(select(.name == $name)) | first | .dist.reference' composer.lock)
+            git clone --no-checkout "https://github.com/$2.git" "../packages/$1"
+            git -C "../packages/$1" checkout --detach "$reference"
+          }
+
+          checkout_locked kraitebot/core kraitebot/core
+          checkout_locked brunocfalcao/ai-bridge brunocfalcao/ai-bridge
+          checkout_locked brunocfalcao/step-dispatcher brunocfalcao/step-dispatcher
+          checkout_locked brunocfalcao/laravel-helpers brunocfalcao/laravel-helpers
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -67,18 +79,7 @@ jobs:
           restore-keys: ${{ runner.os }}-composer-
 
       - name: Install Composer dependencies
-        run: |
-          php -r '
-            $composer = json_decode(file_get_contents("composer.json"), true);
-            foreach ($composer["repositories"] as &$repository) {
-                if (isset($repository["url"]) && str_starts_with($repository["url"], "../packages/")) {
-                    $repository["url"] = "./".substr($repository["url"], 3);
-                }
-            }
-            file_put_contents("composer.json", json_encode($composer, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES).PHP_EOL);
-          '
-          rm -f composer.lock
-          composer install --no-interaction --prefer-dist --optimize-autoloader
+        run: composer install --no-interaction --prefer-dist --optimize-autoloader
 
       - name: Copy environment file
         run: cp .env.example .env || echo "APP_KEY=" > .env
@@ -90,6 +91,7 @@ jobs:
         run: |
           npm ci
           npm run build
+          npm run test:js
 
       - name: Run migrations
         run: php artisan migrate --force

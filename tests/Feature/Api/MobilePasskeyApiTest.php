@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 use App\Models\User;
 use App\Services\PasskeyChallengeStore;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
@@ -15,16 +14,6 @@ use Laravel\Sanctum\Sanctum;
 
 beforeEach(function (): void {
     if (! Schema::hasTable('personal_access_tokens')) {
-        Schema::create('personal_access_tokens', function (Blueprint $table): void {
-            $table->id();
-            $table->morphs('tokenable');
-            $table->text('name');
-            $table->string('token', 64)->unique();
-            $table->text('abilities')->nullable();
-            $table->timestamp('last_used_at')->nullable();
-            $table->timestamp('expires_at')->nullable()->index();
-            $table->timestamps();
-        });
     }
 });
 
@@ -159,7 +148,19 @@ it('lists only the authenticated users passkeys and blocks foreign deletion', fu
     $this->deleteJson(passkeyApiUrl('/v1/passkeys/'.$ownersPasskey->id))->assertForbidden();
     $this->assertDatabaseHas('passkeys', ['id' => $ownersPasskey->id, 'name' => 'Owner iPhone']);
 
+    // Two passkeys saved in the same second still list newest first.
+    $second = $owner->passkeys()->create([
+        'name' => 'Owner iPad',
+        'credential_id' => 'owner-second-credential-id',
+        'credential' => [],
+    ]);
+    DB::table('passkeys')->where('user_id', $owner->id)->update(['created_at' => now()->startOfSecond()]);
+
     Sanctum::actingAs($owner, ['dashboard:read']);
+    $this->getJson(passkeyApiUrl('/v1/passkeys'))
+        ->assertJsonPath('data.0.id', $second->id);
+    $second->delete();
+
     $this->getJson(passkeyApiUrl('/v1/passkeys'))
         ->assertOk()
         ->assertJsonCount(1, 'data')
@@ -172,7 +173,7 @@ it('lists only the authenticated users passkeys and blocks foreign deletion', fu
     $this->assertDatabaseHas('passkeys', ['id' => $intrudersPasskey->id, 'name' => 'Intruder iPhone']);
 });
 
-it('issues a read-only mobile token after a verified passkey assertion', function (): void {
+it('issues a mobile token that reads and edits accounts after a verified passkey assertion', function (): void {
     $user = User::factory()->create([
         'name' => 'Mobile verified passkey trader',
         'email' => 'mobile-verified-passkey@kraite.test',
@@ -247,6 +248,12 @@ it('refuses to issue a trader token after a sysadmin passkey assertion', functio
         ->where('tokenable_type', $admin->getMorphClass())
         ->where('tokenable_id', $admin->id)
         ->exists())->toBeFalse();
+});
+
+it('refuses an oversized passkey payload before reading it', function (): void {
+    $this->postJson(passkeyApiUrl('/v1/auth/passkey/token'), [
+        'credential' => ['id' => str_repeat('a', 3000), 'rawId' => 'x', 'response' => ['signature' => str_repeat('a', 70000)]],
+    ])->assertUnprocessable()->assertJsonValidationErrors(['credential.id', 'credential.response.signature']);
 });
 
 it('rejects malformed passkey payloads as validation errors', function (): void {

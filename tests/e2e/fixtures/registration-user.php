@@ -3,8 +3,8 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Str;
+use Kraite\Core\Jobs\Atomic\Account\TestServerConnectivityStep;
 use Kraite\Core\Jobs\Lifecycles\Account\TestExchangeConnectivityStep;
-use Kraite\Core\Jobs\Lifecycles\Account\TestServerConnectivityStep;
 use Kraite\Core\Models\Account;
 use Kraite\Core\Models\ApiSystem;
 use Kraite\Core\Models\ModelLog;

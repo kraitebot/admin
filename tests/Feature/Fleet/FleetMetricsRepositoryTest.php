@@ -3,12 +3,12 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Redis\Connections\Connection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Schema;
 use Kraite\Core\Support\Fleet\FleetMetricsRepository;
+use Tests\Support\CoreSchema;
 
 /**
  * The repository is what both the dashboard endpoint and the watchdog read —
@@ -19,14 +19,7 @@ use Kraite\Core\Support\Fleet\FleetMetricsRepository;
  * roster-join + classification the rest of the feature depends on.
  */
 beforeEach(function (): void {
-    Schema::create('servers', function (Blueprint $table): void {
-        $table->id();
-        $table->string('hostname');
-        $table->string('ip_address')->nullable();
-        $table->boolean('is_apiable')->default(false);
-        $table->string('type')->nullable();
-        $table->text('description')->nullable();
-    });
+    CoreSchema::create('servers');
 
     DB::table('servers')->insert([
         ['hostname' => 'eos', 'ip_address' => '10.0.0.4', 'type' => 'worker'],

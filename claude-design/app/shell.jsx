@@ -53,7 +53,7 @@ const Rail = ({ active, setActive }) => {
         {RAIL_ITEMS.map(it => {
           const on = active === it.id;
           return (
-            <button key={it.id} ref={el => { btnRefs.current[it.id] = el; }} onClick={() => setActive(it.id)}
+            <button key={it.id} ref={el => { btnRefs.current[it.id] = el; }} onClick={() => setActive(it.id)} aria-label={it.label}
               className={
                 "appearance-none border-0 cursor-pointer bg-transparent flex flex-col items-center gap-[5px] pt-2.5 pb-2 px-1 rounded-control font-mono text-[10px] font-medium tracking-[0.06em] uppercase relative z-[1] transition-colors duration-fast ease-out max-[640px]:flex-1 max-[640px]:py-2 max-[640px]:px-0.5 max-[640px]:text-[9px] max-[420px]:p-0 " +
                 (on ? "text-fg-on-accent" : "text-ink-7 hover:text-ink-9")

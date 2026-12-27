@@ -1,5 +1,9 @@
 @php
-    $cards = collect($accounts)->map(function (array $a) {
+    // A column with no value shows as blank, never as a made-up zero.
+    $decimal = static fn (mixed $value, int $places): string => $value === null ? '' : number_format((float) $value, $places, '.', '');
+    $whole = static fn (mixed $value): string => $value === null ? '' : (string) (int) $value;
+
+    $cards = collect($accounts)->map(function (array $a) use ($decimal, $whole) {
         $pq = $a['portfolio_quote'] ?: 'USDT';
         $tq = $a['trading_quote'] ?: 'USDT';
 
@@ -23,6 +27,7 @@
                 'blocked_servers' => 0,
                 'total_servers' => 0,
             ],
+            'resumesTradingOnSuccess' => (bool) ($a['resumes_trading_on_success'] ?? false),
             'quotes' => array_values(array_unique(array_filter([
                 $pq,
                 $tq,
@@ -33,30 +38,33 @@
                 'canTrade' => (bool) ($a['can_trade'] ?? false),
                 'pq' => $pq,
                 'tq' => $tq,
-                'pt' => number_format((float) ($a['profit_percentage'] ?? 0), 3, '.', ''),
-                'sl' => number_format((float) ($a['stop_market_initial_percentage'] ?? 0), 2, '.', ''),
-                'sL' => (string) (int) ($a['total_positions_long'] ?? 1),
-                'sS' => (string) (int) ($a['total_positions_short'] ?? 1),
-                'lL' => (string) (int) ($a['position_leverage_long'] ?? 0),
-                'lS' => (string) (int) ($a['position_leverage_short'] ?? 0),
-                'mL' => number_format((float) ($a['margin_percentage_long'] ?? 0), 2, '.', ''),
-                'mS' => number_format((float) ($a['margin_percentage_short'] ?? 0), 2, '.', ''),
+                'pt' => $decimal($a['profit_percentage'] ?? null, 3),
+                'sl' => $decimal($a['stop_market_initial_percentage'] ?? null, 2),
+                'sL' => $whole($a['total_positions_long'] ?? null),
+                'sS' => $whole($a['total_positions_short'] ?? null),
+                'lL' => $whole($a['position_leverage_long'] ?? null),
+                'lS' => $whole($a['position_leverage_short'] ?? null),
+                'mL' => $decimal($a['margin_percentage_long'] ?? null, 2),
+                'mS' => $decimal($a['margin_percentage_short'] ?? null, 2),
             ],
         ];
     })->values()->all();
 
-    // Option lists = design defaults ∪ every real value in use, so a stored
-    // value is always selectable even if outside the default range.
-    $union = function (array $defaults, array $values) {
-        return collect($defaults)->merge($values)->unique()
+    // Each card offers the fixed lists plus what that account already holds,
+    // so a stored value stays selectable and no other account's value does.
+    $union = function (array $defaults, array $stored) {
+        return collect($defaults)->merge(array_filter($stored, static fn ($v) => $v !== ''))->unique()
             ->sortBy(fn ($v) => (float) $v)->values()->all();
     };
-    $opts = [
-        'pt'     => $union(['0.360', '0.380', '0.400'], collect($cards)->pluck('cfg.pt')->all()),
-        'sl'     => $union(['2.50', '5.00', '7.50'], collect($cards)->pluck('cfg.sl')->all()),
-        'slots'  => $union(['1', '4', '5', '6'], collect($cards)->flatMap(fn ($c) => [$c['cfg']['sL'], $c['cfg']['sS']])->all()),
-        'lev'    => $union(['10', '15', '20'], collect($cards)->flatMap(fn ($c) => [$c['cfg']['lL'], $c['cfg']['lS']])->all()),
-        'margin' => $union(['4.00', '5.00', '6.00'], collect($cards)->flatMap(fn ($c) => [$c['cfg']['mL'], $c['cfg']['mS']])->all()),
+    $optionsFor = fn (array $cfg): array => [
+        'pt'     => $union(\App\Http\Requests\Accounts\UpdateAccountRequest::PROFIT_PERCENTAGES, [$cfg['pt']]),
+        'sl'     => $union(\App\Http\Requests\Accounts\UpdateAccountRequest::STOP_MARKET_PERCENTAGES, [$cfg['sl']]),
+        'slotsL' => $union(array_map('strval', \App\Http\Requests\Accounts\UpdateAccountRequest::POSITION_COUNTS), [$cfg['sL']]),
+        'slotsS' => $union(array_map('strval', \App\Http\Requests\Accounts\UpdateAccountRequest::POSITION_COUNTS), [$cfg['sS']]),
+        'levL'   => $union(array_map('strval', \App\Http\Requests\Accounts\UpdateAccountRequest::POSITION_LEVERAGES), [$cfg['lL']]),
+        'levS'   => $union(array_map('strval', \App\Http\Requests\Accounts\UpdateAccountRequest::POSITION_LEVERAGES), [$cfg['lS']]),
+        'marginL' => $union(\App\Http\Requests\Accounts\UpdateAccountRequest::MARGIN_PERCENTAGES, [$cfg['mL']]),
+        'marginS' => $union(\App\Http\Requests\Accounts\UpdateAccountRequest::MARGIN_PERCENTAGES, [$cfg['mS']]),
     ];
 
     $configurationOverridesHelp = <<<'MARKDOWN'
@@ -109,31 +117,37 @@ MARKDOWN;
             @foreach($cards as $i => $a)
                 @php
                     $key = $a['key'];
+                    $opts = $optionsFor($a['cfg']);
                     $cardInit = [
                         'accountId' => $a['id'],
                         'hasCredentials' => $a['hasCredentials'],
                         'isActive' => $a['isActive'],
+                        'note' => $a['note'],
                         'subscriptionActive' => $a['subscriptionActive'],
                         'openPositionsCount' => $a['openPositionsCount'],
                         'needsPass' => $a['needsPass'],
                         'connectivityHealth' => $a['connectivityHealth'],
                         'cfg' => $a['cfg'],
                         'servers' => $connectivityServers,
+                        'quotes' => $a['quotes'],
+                        'resumesTradingOnSuccess' => $a['resumesTradingOnSuccess'],
                         'urls' => [
                             'start' => route('accounts.connectivity.test'),
                             'status' => route('accounts.connectivity.status', '__UUID__'),
                             'save' => route('accounts.connectivity.credentials'),
                             'update' => route('accounts.update'),
                             'disableTrading' => route('accounts.trading.disable'),
+                            'quotes' => route('accounts.quotes'),
                         ],
                     ];
                 @endphp
                 <div class="card card--flat overflow-hidden"
                      x-data="acctCard(@js($cardInit))"
+                     x-effect="if (openIdx === {{ $i }}) { loadQuotes() } else if (quotesState === 'failed') { quotesState = 'idle' }"
                      @if($a['hasCredentials'] && (! $a['cfg']['canTrade'] || ! $a['subscriptionActive'])) style="border-color: color-mix(in srgb, var(--warn) 32%, var(--border));" @endif>
 
                     {{-- ---------- collapsed header ---------- --}}
-                    <button type="button" @click="openIdx = openIdx === {{ $i }} ? -1 : {{ $i }}"
+                    <button type="button" @click="openIdx = openIdx === {{ $i }} ? -1 : {{ $i }}" :aria-expanded="openIdx === {{ $i }}"
                             class="w-full flex items-center gap-3.5 py-4 px-6 text-left bg-transparent border-0 max-[640px]:px-4 transition-colors duration-fast ease-out cursor-pointer hover:bg-hover">
                         <span class="flex-shrink-0 text-fg-mute transition-transform duration-[220ms] ease-[cubic-bezier(0.16,1,0.3,1)]" :class="openIdx === {{ $i }} ? 'rotate-180' : ''">
                             <x-feathericon-chevron-down class="w-[18px] h-[18px]" stroke-width="1.75"/>
@@ -141,7 +155,7 @@ MARKDOWN;
                         <span class="w-[36px] h-[36px] rounded-full bg-surface-3 text-fg-1 font-mono font-bold text-[14px] flex items-center justify-center flex-shrink-0">{{ $a['mono'] }}</span>
                         <div class="flex flex-col leading-[1.2] min-w-0">
                             <span class="text-[14.5px] font-semibold text-fg-1 whitespace-nowrap">{{ $a['ex'] }} <span class="text-fg-mute font-normal">· {{ $a['tag'] }}</span></span>
-                            <span class="font-mono text-[10.5px] text-fg-mute tracking-[0.02em] whitespace-nowrap">{{ $a['owner'] }} · {{ $a['note'] }}</span>
+                            <span class="font-mono text-[10.5px] text-fg-mute tracking-[0.02em] whitespace-nowrap">{{ $a['owner'] }} · <span x-text="note">{{ $a['note'] }}</span></span>
                         </div>
                         <div class="ml-auto flex items-center gap-4 flex-shrink-0 max-[640px]:gap-2.5">
                             {{-- trading pill — only when the connection is usable --}}
@@ -202,7 +216,7 @@ MARKDOWN;
                                         </x-form.field>
                                         <x-form.field label="Trading enabled">
                                             <div class="h-[42px] flex items-center gap-3 px-3.5 rounded-control border border-line bg-input">
-                                                <x-form.toggle model="cfg.canTrade" checkedExpr="cfg.canTrade" clickExpr="requestCanTradeToggle()" disabledExpr="!canChangeTrading()"/>
+                                                <x-form.toggle label="Trading enabled" model="cfg.canTrade" checkedExpr="cfg.canTrade" clickExpr="requestCanTradeToggle()" disabledExpr="!canChangeTrading()"/>
                                                 <span class="font-mono text-[12px] font-semibold tracking-[0.03em]"
                                                       :style="`color: ${cfg.canTrade ? 'var(--pnl-up-fg)' : 'var(--fg-mute)'}`"
                                                       x-text="cfg.canTrade ? 'CAN TRADE' : 'NOT TRADING'"></span>
@@ -211,51 +225,51 @@ MARKDOWN;
                                             </div>
                                             <div class="text-[11.5px] leading-[1.45] text-fg-mute mt-1.5" x-text="tradingHelper()"></div>
                                         </x-form.field>
-                                        <x-form.field label="Portfolio quote">
-                                            <x-form.select model="cfg.pq" :options="$a['quotes']" disabledExpr="quotesLocked()"/>
+                                        <x-form.field label="Portfolio quote" for="{{ $key }}-pq">
+                                            <x-form.select id="{{ $key }}-pq" model="cfg.pq" optionsExpr="quoteOptions()" disabledExpr="quotesLocked()"/>
                                             <div class="text-[11.5px] leading-[1.45] text-fg-mute mt-1.5" x-text="quoteHelper('Currency the portfolio is valued in.')"></div>
                                         </x-form.field>
-                                        <x-form.field label="Trading quote">
-                                            <x-form.select model="cfg.tq" :options="$a['quotes']" disabledExpr="quotesLocked()"/>
+                                        <x-form.field label="Trading quote" for="{{ $key }}-tq">
+                                            <x-form.select id="{{ $key }}-tq" model="cfg.tq" optionsExpr="quoteOptions()" disabledExpr="quotesLocked()"/>
                                             <div class="text-[11.5px] leading-[1.45] text-fg-mute mt-1.5" x-text="quoteHelper('Quote currency for new positions.')"></div>
                                         </x-form.field>
                                     </x-form.group>
 
                                     <x-form.group title="Trading" icon="activity" hint="per position">
                                         <x-form.field label="Profit target" for="{{ $key }}-pt" help="Closes a position after the price moves this percentage in your favor.">
-                                            <x-form.select model="cfg.pt" :options="$opts['pt']"/>
+                                            <x-form.select id="{{ $key }}-pt" model="cfg.pt" :options="$opts['pt']"/>
                                         </x-form.field>
                                         <x-form.field label="Stop-loss" for="{{ $key }}-sl" help="Closes a position after the price moves this percentage against you, limiting the loss.">
-                                            <x-form.select model="cfg.sl" :options="$opts['sl']"/>
+                                            <x-form.select id="{{ $key }}-sl" model="cfg.sl" :options="$opts['sl']"/>
                                         </x-form.field>
                                     </x-form.group>
 
                                     <x-form.group title="Position slots" icon="layers" hint="max concurrent">
-                                        <x-form.field label="Long slots" dir="long" help="Maximum long positions that can be open at the same time.">
-                                            <x-form.select model="cfg.sL" :options="$opts['slots']" dir="long"/>
+                                        <x-form.field label="Long slots" for="{{ $key }}-long-slots" dir="long" help="Maximum long positions that can be open at the same time.">
+                                            <x-form.select id="{{ $key }}-long-slots" model="cfg.sL" :options="$opts['slotsL']" dir="long"/>
                                         </x-form.field>
-                                        <x-form.field label="Short slots" dir="short" help="Maximum short positions that can be open at the same time.">
-                                            <x-form.select model="cfg.sS" :options="$opts['slots']" dir="short"/>
+                                        <x-form.field label="Short slots" for="{{ $key }}-short-slots" dir="short" help="Maximum short positions that can be open at the same time.">
+                                            <x-form.select id="{{ $key }}-short-slots" model="cfg.sS" :options="$opts['slotsS']" dir="short"/>
                                         </x-form.field>
                                     </x-form.group>
 
                                     <x-form.group title="Leverage & margin" icon="database">
-                                        <x-form.field label="Leverage — long" dir="long" help="Multiplies the size of each long position. A higher number means larger gains and losses.">
-                                            <x-form.select model="cfg.lL" :options="$opts['lev']" dir="long"/>
+                                        <x-form.field label="Leverage — long" for="{{ $key }}-lev-long" dir="long" help="Multiplies the size of each long position. A higher number means larger gains and losses.">
+                                            <x-form.select id="{{ $key }}-lev-long" model="cfg.lL" :options="$opts['levL']" dir="long"/>
                                         </x-form.field>
-                                        <x-form.field label="Leverage — short" dir="short" help="Multiplies the size of each short position. A higher number means larger gains and losses.">
-                                            <x-form.select model="cfg.lS" :options="$opts['lev']" dir="short"/>
+                                        <x-form.field label="Leverage — short" for="{{ $key }}-lev-short" dir="short" help="Multiplies the size of each short position. A higher number means larger gains and losses.">
+                                            <x-form.select id="{{ $key }}-lev-short" model="cfg.lS" :options="$opts['levS']" dir="short"/>
                                         </x-form.field>
-                                        <x-form.field label="Margin % — long" dir="long" help="Uses up to this percentage of the trading balance as margin for each new long position.">
-                                            <x-form.select model="cfg.mL" :options="$opts['margin']" dir="long"/>
+                                        <x-form.field label="Margin % — long" for="{{ $key }}-margin-long" dir="long" help="Uses up to this percentage of the trading balance as margin for each new long position.">
+                                            <x-form.select id="{{ $key }}-margin-long" model="cfg.mL" :options="$opts['marginL']" dir="long"/>
                                         </x-form.field>
-                                        <x-form.field label="Margin % — short" dir="short" help="Uses up to this percentage of the trading balance as margin for each new short position.">
-                                            <x-form.select model="cfg.mS" :options="$opts['margin']" dir="short"/>
+                                        <x-form.field label="Margin % — short" for="{{ $key }}-margin-short" dir="short" help="Uses up to this percentage of the trading balance as margin for each new short position.">
+                                            <x-form.select id="{{ $key }}-margin-short" model="cfg.mS" :options="$opts['marginS']" dir="short"/>
                                         </x-form.field>
                                     </x-form.group>
 
                                     <div class="flex items-center gap-3 py-4 px-6 max-[640px]:px-4 max-[560px]:flex-col max-[560px]:items-stretch">
-                                        <button type="button" @click="saveCfg()" :disabled="configLocked() || cfgSaved !== 'idle'"
+                                        <button type="button" @click="saveCfg()" :disabled="configLocked() || cfgSaved !== 'idle' || tradingToggleSaving"
                                                 :style="cfgSaved === 'done' ? 'background: var(--pnl-up-fg); color: #04140d' : ''"
                                                 :class="configLocked() ? 'opacity-40 cursor-not-allowed hover:bg-accent' : ''"
                                                 class="appearance-none font-sans font-semibold rounded-control border border-transparent cursor-pointer inline-flex items-center gap-[7px] whitespace-nowrap transition-colors duration-fast ease-out active:translate-y-px h-[40px] px-5 min-w-[188px] justify-center text-[12px] bg-accent text-accent-on hover:bg-accent-hover">
@@ -298,7 +312,7 @@ MARKDOWN;
                                             </div>
                                             <div x-show="phase !== 'fail'">
                                                 <div class="font-sans font-semibold text-[13px] text-fg-1 leading-tight">Trading is disabled on this account</div>
-                                                <div class="text-[12px] text-fg-3 mt-1 leading-snug">Run a successful test from every eligible Kraite server before enabling trading.</div>
+                                                <div class="text-[12px] text-fg-3 mt-1 leading-snug" x-text="connectionUsable() ? 'The connection is ready. Turn trading on in General information and save.' : 'Run a successful test from every eligible Kraite server before enabling trading.'"></div>
                                             </div>
                                         </div>
                                     </div>
@@ -306,7 +320,7 @@ MARKDOWN;
                                     {{-- API credentials --}}
                                     <x-form.group title="API credentials" icon="key" :hint="$a['hasCredentials'] ? 'saved securely · leave blank to re-test' : 'required before first test'">
                                         <x-form.field label="API key" for="{{ $key }}-apikey">
-                                            <x-form.input model="creds.key" id="{{ $key }}-apikey" mono :placeholder="$a['hasCredentials'] ? 'Paste only to replace saved key' : 'Paste API key'" disabledExpr="testing() || connSaving" changed="credChanged()"/>
+                                            <x-form.input model="creds.key" id="{{ $key }}-apikey" mono autocomplete="off" :placeholder="$a['hasCredentials'] ? 'Paste only to replace saved key' : 'Paste API key'" disabledExpr="testing() || connSaving" changed="credChanged()"/>
                                         </x-form.field>
                                         <x-form.field label="API secret" for="{{ $key }}-apisecret">
                                             <x-form.input model="creds.secret" id="{{ $key }}-apisecret" mono secret :placeholder="$a['hasCredentials'] ? 'Paste only to replace saved secret' : 'Paste API secret'" disabledExpr="testing() || connSaving" changed="credChanged()"/>
@@ -325,7 +339,7 @@ MARKDOWN;
                                                 <x-feathericon-shield class="w-4 h-4 text-fg-3" stroke-width="1.75"/>Allowlist Kraite's IP addresses
                                             </h4>
                                             <button type="button"
-                                                    @click="navigator.clipboard?.writeText(@js(collect($connectivityServers)->pluck('ip_address')->implode("\n"))); copiedAll = true; setTimeout(() => copiedAll = false, 1400)"
+                                                    @click="navigator.clipboard?.writeText(@js(collect($connectivityServers)->pluck('ip_address')->implode("\n"))).then(() => { copiedAll = true; setTimeout(() => copiedAll = false, 1400) })"
                                                     @disabled(count($connectivityServers) === 0)
                                                     :style="copiedAll ? 'color: var(--pnl-up-fg); border-color: color-mix(in srgb, var(--pnl-up-fg) 40%, transparent)' : ''"
                                                     class="appearance-none cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5 rounded-[7px] border border-line bg-surface-3 text-fg-2 font-mono text-[10.5px] font-semibold tracking-[0.04em] transition-colors duration-fast hover:border-line-strong hover:text-fg-1 h-[30px] px-3">
@@ -345,7 +359,7 @@ MARKDOWN;
                                                         <span class="font-mono text-[12.5px] font-semibold text-fg-1 tabular-nums tracking-[0.02em]">{{ $server['ip_address'] }}</span>
                                                         <span class="font-mono text-[10px] tracking-[0.07em] uppercase text-fg-mute">{{ $server['hostname'] }}</span>
                                                         <button type="button"
-                                                                @click="navigator.clipboard?.writeText(@js($server['ip_address'])); copied = {{ $server['id'] }}; setTimeout(() => copied = null, 1400)"
+                                                                @click="navigator.clipboard?.writeText(@js($server['ip_address'])).then(() => { copied = {{ $server['id'] }}; setTimeout(() => copied = null, 1400) })"
                                                                 :style="copied === {{ $server['id'] }} ? 'color: var(--pnl-up-fg); border-color: color-mix(in srgb, var(--pnl-up-fg) 40%, transparent)' : ''"
                                                                 class="ml-auto appearance-none cursor-pointer inline-flex items-center gap-1.5 rounded-[7px] border border-line bg-surface-3 text-fg-2 font-mono text-[10.5px] font-semibold tracking-[0.04em] transition-colors duration-fast hover:border-line-strong hover:text-fg-1 h-[26px] px-2.5">
                                                             <span x-show="copied !== {{ $server['id'] }}"><x-feathericon-copy class="w-[13px] h-[13px]" stroke-width="1.75"/></span>
@@ -396,6 +410,10 @@ MARKDOWN;
                                         </div>
                                     </div>
 
+                                    <div x-show="connNotice" x-cloak role="status" class="border-b border-line-soft px-6 py-3 max-[640px]:px-4">
+                                        <div class="rounded-control border border-line bg-surface-2 px-4 py-3 text-[12px] text-fg-2" x-text="connNotice"></div>
+                                    </div>
+
                                     <div x-show="connError" x-cloak class="border-b border-line-soft px-6 py-3 max-[640px]:px-4">
                                         <div class="rounded-control border border-danger/40 bg-danger/10 px-4 py-3 text-[12px] text-danger" x-text="connError"></div>
                                     </div>
@@ -435,33 +453,23 @@ MARKDOWN;
                         </div>
                     </div>
 
-                    <div x-show="stopTradingOpen" x-cloak x-transition.opacity.duration.200ms
-                         class="fixed inset-0 z-[80] flex items-center justify-center p-4"
-                         style="background: rgba(0,0,0,0.45); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);"
-                         @mousedown="stopTradingOpen = false" @keydown.escape.window="stopTradingOpen = false">
-                        <div class="w-[480px] max-w-full bg-surface border border-line-strong rounded-control shadow-3 overflow-hidden" @mousedown.stop>
-                            <div class="flex items-center gap-2.5 py-3 px-5 bg-surface-2 border-b border-line-soft">
-                                <span class="w-[28px] h-[28px] rounded-control flex items-center justify-center flex-shrink-0 text-warn bg-warn/10">
-                                    <x-feathericon-alert-triangle class="w-4 h-4" stroke-width="1.75"/>
-                                </span>
-                                <h4 class="font-sans font-bold text-[15px] text-fg-1">Open positions keep running</h4>
-                                <button type="button" @click="stopTradingOpen = false" class="appearance-none bg-transparent border-0 p-0 ml-auto w-[28px] h-[28px] rounded-control inline-flex items-center justify-center text-fg-mute hover:text-fg-1 hover:bg-hover transition-colors duration-fast cursor-pointer">
-                                    <x-feathericon-x class="w-4 h-4" stroke-width="2"/>
-                                </button>
-                            </div>
-                            <div class="p-5 flex flex-col gap-4">
-                                <p class="text-[12.5px] text-fg-2 leading-normal">This account has <span class="font-mono font-semibold text-fg-1" x-text="openPositionsCount"></span> open <span x-text="openPositionsCount === 1 ? 'position' : 'positions'"></span>. After stopping, the bot will continue managing <span x-text="openPositionsCount === 1 ? 'it' : 'them'"></span> until closed, but it will not open new positions.</p>
-                                <div class="flex items-center gap-2.5 flex-wrap">
-                                    <button type="button" @click="confirmStopTrading()" class="appearance-none font-sans font-semibold rounded-control border border-transparent cursor-pointer inline-flex items-center gap-[7px] h-[40px] px-4 text-[12px] bg-accent text-accent-on hover:bg-accent-hover">Stop opening new positions</button>
-                                    <button type="button" @click="stopTradingOpen = false" class="appearance-none font-sans font-semibold rounded-control border border-line-strong cursor-pointer inline-flex items-center h-[40px] px-4 text-[12px] bg-transparent text-fg-1 hover:bg-hover">Cancel</button>
-                                </div>
+                    <x-ui.modal show="stopTradingOpen" close="stopTradingOpen = false" :title-id="$key.'-stop-title'" title="Open positions keep running">
+                        <x-slot:icon>
+                            <span class="w-[28px] h-[28px] rounded-control flex items-center justify-center flex-shrink-0 text-warn bg-warn/10">
+                                <x-feathericon-alert-triangle class="w-4 h-4" stroke-width="1.75"/>
+                            </span>
+                        </x-slot:icon>
+                        <div class="p-5 flex flex-col gap-4">
+                            <p class="text-[12.5px] text-fg-2 leading-normal">This account has <span class="font-mono font-semibold text-fg-1" x-text="openPositionsCount"></span> open <span x-text="openPositionsCount === 1 ? 'position' : 'positions'"></span>. After stopping, the bot will continue managing <span x-text="openPositionsCount === 1 ? 'it' : 'them'"></span> until closed, but it will not open new positions.</p>
+                            <div class="flex items-center gap-2.5 flex-wrap">
+                                <button type="button" @click="confirmStopTrading()" class="appearance-none font-sans font-semibold rounded-control border border-transparent cursor-pointer inline-flex items-center gap-[7px] h-[40px] px-4 text-[12px] bg-accent text-accent-on hover:bg-accent-hover">Stop opening new positions</button>
+                                <button type="button" @click="stopTradingOpen = false" class="appearance-none font-sans font-semibold rounded-control border border-line-strong cursor-pointer inline-flex items-center h-[40px] px-4 text-[12px] bg-transparent text-fg-1 hover:bg-hover">Cancel</button>
                             </div>
                         </div>
-                    </div>
+                    </x-ui.modal>
                 </div>
             @endforeach
         </div>
     </div>
 
-    <style>[x-cloak] { display: none !important; }</style>
-</x-app-layout>
+    </x-app-layout>

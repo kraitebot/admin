@@ -5,6 +5,9 @@ declare(strict_types=1);
 use App\Models\User;
 use Illuminate\Support\Facades\Hash;
 
+beforeEach(function (): void {
+});
+
 test('password can be updated', function (): void {
     $user = User::factory()->create();
 

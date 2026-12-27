@@ -3,13 +3,13 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Kraite\Core\Models\Account;
 use Kraite\Core\Support\Financial\AccountFinancials;
 use Kraite\Core\Support\Financial\ReportingDay;
 use Kraite\Core\Support\Financial\Window;
+use Tests\Support\CoreSchema;
 
 /**
  * `positions.pnl` files a trade's whole result under the day it closed. The
@@ -25,30 +25,7 @@ use Kraite\Core\Support\Financial\Window;
 beforeEach(function (): void {
     $this->travelTo(CarbonImmutable::parse('2026-07-29 12:00:00'));
 
-    Schema::create('positions', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->string('status');
-        $table->decimal('pnl', 20, 8)->nullable();
-        $table->timestamp('closed_at')->nullable();
-    });
-    Schema::create('account_incomes', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->string('tran_id');
-        $table->string('income_type', 32);
-        $table->string('symbol', 32)->nullable();
-        $table->decimal('income', 20, 8);
-        $table->string('asset', 16)->nullable();
-        $table->dateTime('occurred_at');
-        $table->timestamps();
-    });
-    Schema::create('account_balance_history', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->decimal('total_wallet_balance', 20, 8)->nullable();
-        $table->timestamps();
-    });
+    CoreSchema::create('positions', 'account_incomes', 'account_balance_history');
 });
 
 afterEach(function (): void {

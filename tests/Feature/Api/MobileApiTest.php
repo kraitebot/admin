@@ -2,44 +2,17 @@
 
 declare(strict_types=1);
 
-use App\Http\Controllers\DashboardController as WebDashboardController;
 use App\Models\User;
+use App\Services\Dashboard\DashboardPayload;
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\CoreSchema;
 
 beforeEach(function (): void {
-    Schema::create('personal_access_tokens', function (Blueprint $table): void {
-        $table->id();
-        $table->morphs('tokenable');
-        $table->text('name');
-        $table->string('token', 64)->unique();
-        $table->text('abilities')->nullable();
-        $table->timestamp('last_used_at')->nullable();
-        $table->timestamp('expires_at')->nullable()->index();
-        $table->timestamps();
-    });
 
-    Schema::create('api_systems', function (Blueprint $table): void {
-        $table->id();
-        $table->string('name');
-        $table->string('canonical')->nullable();
-    });
-
-    Schema::create('accounts', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('user_id');
-        $table->unsignedBigInteger('api_system_id');
-        $table->string('name');
-        $table->boolean('is_active')->default(false);
-        $table->boolean('can_trade')->default(false);
-        $table->unsignedInteger('total_positions_long')->default(6);
-        $table->unsignedInteger('total_positions_short')->default(6);
-        $table->timestamps();
-        $table->softDeletes();
-    });
+    CoreSchema::create('api_systems', 'accounts');
 });
 
 afterEach(function (): void {
@@ -58,90 +31,7 @@ afterEach(function (): void {
 
 function prepareMobileDashboardDataSchema(): void
 {
-    Schema::create('symbols', function (Blueprint $table): void {
-        $table->id();
-        $table->string('token');
-        $table->string('name')->nullable();
-        $table->string('image_url')->nullable();
-    });
-
-    Schema::create('exchange_symbols', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('symbol_id');
-        $table->unsignedBigInteger('api_system_id');
-        $table->string('token')->nullable();
-        $table->string('quote');
-        $table->unsignedTinyInteger('price_precision')->default(8);
-        $table->decimal('tick_size', 20, 8)->default(0);
-    });
-
-    Schema::create('exchange_symbol_prices', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('exchange_symbol_id')->unique();
-        $table->decimal('mark_price', 20, 8)->nullable();
-        $table->dateTime('mark_price_synced_at')->nullable();
-        $table->timestamps();
-    });
-
-    Schema::create('candles', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('exchange_symbol_id');
-        $table->string('timeframe');
-        $table->decimal('open', 20, 8);
-        $table->decimal('close', 20, 8);
-        $table->unsignedBigInteger('timestamp');
-    });
-
-    Schema::create('positions', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->unsignedBigInteger('exchange_symbol_id')->nullable();
-        $table->string('status');
-        $table->string('direction')->nullable();
-        $table->unsignedInteger('leverage')->nullable();
-        $table->unsignedInteger('total_limit_orders')->nullable();
-        $table->decimal('quantity', 24, 8)->nullable();
-        $table->decimal('opening_price', 24, 8)->nullable();
-        $table->decimal('first_profit_price', 24, 8)->nullable();
-        $table->boolean('was_waped')->default(false);
-        $table->dateTime('opened_at')->nullable();
-        $table->dateTime('closed_at')->nullable();
-        $table->decimal('pnl', 18, 8)->nullable();
-        $table->timestamps();
-    });
-
-    Schema::create('orders', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('position_id');
-        $table->string('type');
-        $table->string('status')->nullable();
-        $table->string('exchange_order_id')->nullable();
-        $table->decimal('quantity', 24, 8)->nullable();
-        $table->decimal('price', 24, 8)->nullable();
-        $table->timestamps();
-    });
-
-    Schema::create('account_balance_history', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->decimal('total_wallet_balance', 18, 8);
-        $table->timestamps();
-    });
-
-    Schema::create('market_regime_snapshots', function (Blueprint $table): void {
-        $table->id();
-        $table->dateTime('computed_at')->nullable();
-        $table->decimal('vol_expansion_value', 8, 4)->nullable();
-        $table->boolean('vol_expansion_fired')->default(false);
-        $table->decimal('range_blowout_value', 8, 4)->nullable();
-        $table->boolean('range_blowout_fired')->default(false);
-        $table->decimal('corr_regime_value', 6, 4)->nullable();
-        $table->boolean('corr_regime_fired')->default(false);
-        $table->decimal('rejection_pct_value', 6, 2)->nullable();
-        $table->boolean('rejection_pct_fired')->default(false);
-        $table->decimal('fut_vol_value', 8, 4)->nullable();
-        $table->boolean('fut_vol_fired')->default(false);
-    });
+    CoreSchema::create('symbols', 'exchange_symbols', 'exchange_symbol_prices', 'candles', 'positions', 'orders', 'account_balance_history', 'market_regime_snapshots');
 }
 
 it('issues a scoped expiring token for valid credentials', function (): void {
@@ -296,15 +186,16 @@ it('returns the bounded dashboard payload for an owned account', function (): vo
         'updated_at' => now(),
     ]);
 
-    $dashboard = Mockery::mock(WebDashboardController::class);
-    $dashboard->shouldReceive('mobilePayload')->once()->andReturn([
+    $dashboard = Mockery::mock(DashboardPayload::class);
+    $dashboard->shouldReceive('mobile')->once()->andReturn([
         'account' => ['id' => $accountId, 'name' => 'Main account', 'exchange' => 'Binance'],
         'kpis' => ['open_count' => 0],
         'last_position_closed_at' => null,
         'positions' => [],
         'generated_at' => now()->toIso8601String(),
     ]);
-    app()->instance(WebDashboardController::class, $dashboard);
+    $dashboard->shouldReceive('dayBasisHint')->once()->andReturnNull();
+    app()->instance(DashboardPayload::class, $dashboard);
 
     Sanctum::actingAs($owner, ['dashboard:read']);
 
@@ -536,9 +427,10 @@ it('returns seventeen quarter-hour closes per position and falls back to five ho
     $sparkQueries = 0;
     $batchedSparkQueries = 0;
     DB::listen(function ($query) use (&$sparkQueries, &$batchedSparkQueries): void {
-        if (str_contains(strtolower($query->sql), 'ranked_candles')) {
+        if (str_contains(strtolower($query->sql), 'union all')) {
             $sparkQueries++;
-            $batchedSparkQueries += str_contains(strtolower($query->sql), 'in (?, ?)') ? 1 : 0;
+            // Both symbols' quarter-hour series come from the same statement.
+            $batchedSparkQueries += count(array_keys($query->bindings, '15m', true)) === 2 ? 1 : 0;
         }
     });
 
@@ -550,6 +442,7 @@ it('returns seventeen quarter-hour closes per position and falls back to five ho
 
     $byId = collect($positions)->keyBy('id');
 
+    // One statement for the positions, one for the BTC strip.
     expect($sparkQueries)->toBe(2)
         ->and($batchedSparkQueries)->toBe(1)
         ->and($byId[$positionIds['BTC']]['spark_4h'])->toBe(range(68101, 68117))
@@ -926,4 +819,84 @@ it('revokes only the current token on logout', function (): void {
         ->assertNoContent();
 
     expect($user->tokens()->pluck('name')->all())->toBe(['Other device']);
+});
+
+function mobileDashboardTrader(): array
+{
+    prepareMobileDashboardDataSchema();
+
+    $owner = User::factory()->create();
+    $apiSystemId = DB::table('api_systems')->insertGetId(['name' => 'Binance']);
+    $accountId = DB::table('accounts')->insertGetId([
+        'user_id' => $owner->id,
+        'api_system_id' => $apiSystemId,
+        'name' => 'Main account',
+        'total_positions_long' => 6,
+        'total_positions_short' => 6,
+        'created_at' => now()->subDay(),
+        'updated_at' => now()->subDay(),
+    ]);
+
+    return [$owner, $accountId];
+}
+
+it('drops the country offer as soon as the trader answers it, inside the cache window', function (): void {
+    [$owner, $accountId] = mobileDashboardTrader();
+    Sanctum::actingAs($owner, ['dashboard:read']);
+    $url = 'https://api.kraite.com/v1/dashboard?account_id='.$accountId;
+
+    $this->getJson($url, ['CF-IPCountry' => 'PT'])
+        ->assertOk()
+        ->assertJsonPath('data.dashboard.day_basis_hint.country_code', 'PT');
+
+    $this->postJson('https://api.kraite.com/v1/profile/day-basis-hint', [
+        'country_code' => 'PT', 'accept' => false,
+    ])->assertOk();
+
+    $this->getJson($url, ['CF-IPCountry' => 'PT'])
+        ->assertOk()
+        ->assertJsonPath('data.dashboard.day_basis_hint', null);
+});
+
+it('offers the country seen on this request, not the one cached a moment ago', function (): void {
+    [$owner, $accountId] = mobileDashboardTrader();
+    Sanctum::actingAs($owner, ['dashboard:read']);
+    $url = 'https://api.kraite.com/v1/dashboard?account_id='.$accountId;
+
+    $this->getJson($url)->assertOk()->assertJsonPath('data.dashboard.day_basis_hint', null);
+
+    $this->getJson($url, ['CF-IPCountry' => 'PT'])
+        ->assertOk()
+        ->assertJsonPath('data.dashboard.day_basis_hint.country_code', 'PT');
+
+    expect($owner->fresh()->last_seen_country)->toBe('PT');
+});
+
+it('rebuilds the figures when the trading day basis changes inside the cache window', function (): void {
+    [$owner, $accountId] = mobileDashboardTrader();
+    Sanctum::actingAs($owner, ['dashboard:read']);
+    $url = 'https://api.kraite.com/v1/dashboard?account_id='.$accountId;
+
+    $this->getJson($url)->assertOk();
+
+    DB::table('users')->where('id', $owner->id)->update(['utc_offset_minutes' => 540]);
+    Sanctum::actingAs($owner->fresh(), ['dashboard:read']);
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+
+    $this->getJson($url)->assertOk();
+
+    expect(collect(DB::getQueryLog())->filter(fn (array $query): bool => str_contains($query['query'], 'from "positions"')))->not->toBeEmpty();
+});
+
+it('shows a changed position maximum inside the cache window', function (): void {
+    [$owner, $accountId] = mobileDashboardTrader();
+    Sanctum::actingAs($owner, ['dashboard:read']);
+    $url = 'https://api.kraite.com/v1/dashboard?account_id='.$accountId;
+
+    $this->getJson($url)->assertOk()->assertJsonPath('data.dashboard.bscs.position_cap.long.maximum', 6);
+
+    DB::table('accounts')->where('id', $accountId)->update(['total_positions_long' => 3, 'updated_at' => now()]);
+
+    $this->getJson($url)->assertOk()->assertJsonPath('data.dashboard.bscs.position_cap.long.maximum', 3);
 });

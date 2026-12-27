@@ -6,6 +6,8 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\PositionsRequest;
+use App\Services\MobileAccounts;
+use App\Services\Positions\PositionFigures;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
@@ -23,59 +25,23 @@ final class PositionsController extends Controller
         'closing_price', 'margin', 'quantity', 'pnl', 'was_waped', 'was_fast_traded',
     ];
 
-    public function __invoke(PositionsRequest $request): JsonResponse
+    private const FILL_RELATION = 'orders:id,position_id,type,status,side,quantity,filled_quantity,price';
+
+    public function __construct(private readonly PositionFigures $figures) {}
+
+    public function __invoke(PositionsRequest $request, MobileAccounts $mobileAccounts): JsonResponse
     {
         $validated = $request->validated();
-        $accounts = $this->accountsFor($request->user()->id);
-        $accountId = isset($validated['account_id']) ? (int) $validated['account_id'] : null;
-        $selected = $this->selectedAccount($accounts, $accountId);
+        $accounts = $mobileAccounts->ownedBy($request->user()->id);
+        $selected = $mobileAccounts->selected($accounts, $validated['account_id'] ?? null);
 
         return response()->json([
             'data' => [
-                'accounts' => $accounts->map(fn (Account $account): array => $this->serializeAccount($account))->values(),
+                'accounts' => $mobileAccounts->payload($accounts),
                 'selected_account_id' => $selected?->id,
                 'history' => $selected ? $this->historyFor($selected) : null,
             ],
         ]);
-    }
-
-    /**
-     * @return Collection<int, Account>
-     */
-    private function accountsFor(int $userId): Collection
-    {
-        return Account::query()
-            ->with(['apiSystem', 'user.subscription'])
-            ->where('user_id', $userId)
-            ->orderBy('name')
-            ->get();
-    }
-
-    /** @param Collection<int, Account> $accounts */
-    private function selectedAccount(Collection $accounts, ?int $accountId): ?Account
-    {
-        $selected = $accountId !== null
-            ? $accounts->firstWhere('id', $accountId)
-            : $accounts->first();
-
-        if ($accountId !== null && ! $selected) {
-            abort(404);
-        }
-
-        return $selected;
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function serializeAccount(Account $account): array
-    {
-        return [
-            'id' => $account->id,
-            'name' => $account->name,
-            'exchange' => $account->apiSystem?->name ?? 'Unknown',
-            'is_trading' => $account->isReadyToTrade(),
-        ];
     }
 
     /**
@@ -107,21 +73,54 @@ final class PositionsController extends Controller
             ->selectRaw('COUNT(*) as position_count')
             ->selectRaw("SUM(CASE WHEN direction = 'LONG' THEN 1 ELSE 0 END) as long_count")
             ->selectRaw("SUM(CASE WHEN direction = 'SHORT' THEN 1 ELSE 0 END) as short_count")
-            ->selectRaw('SUM(CASE WHEN '.$this->realizedPnlExpression().' > 0 THEN 1 ELSE 0 END) as wins')
-            ->selectRaw('SUM(CASE WHEN '.$this->realizedPnlExpression().' < 0 THEN 1 ELSE 0 END) as losses')
-            ->selectRaw('SUM('.$this->realizedPnlExpression().') as realized_pnl')
+            ->selectRaw('SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) as wins')
+            ->selectRaw('SUM(CASE WHEN pnl < 0 THEN 1 ELSE 0 END) as losses')
+            ->selectRaw('SUM(pnl) as realized_pnl')
             ->first();
+        [$wins, $losses, $realized] = $this->addCalculatedResults(
+            $query,
+            (int) ($summary?->wins ?? 0),
+            (int) ($summary?->losses ?? 0),
+            $summary?->realized_pnl !== null ? (string) $summary->realized_pnl : null,
+        );
 
         return [
             'count' => (int) ($summary?->position_count ?? 0),
             'long' => (int) ($summary?->long_count ?? 0),
             'short' => (int) ($summary?->short_count ?? 0),
-            'wins' => (int) ($summary?->wins ?? 0),
-            'losses' => (int) ($summary?->losses ?? 0),
-            'realized_pnl' => $summary?->realized_pnl !== null
-                ? $this->trimNumber((string) $summary->realized_pnl)
-                : null,
+            'wins' => $wins,
+            'losses' => $losses,
+            'realized_pnl' => $realized !== null ? $this->trimNumber($realized) : null,
         ];
+    }
+
+    /**
+     * Rows without an exchange result are calculated exactly as their own
+     * entries show them, which needs their fills: the database cannot sum them.
+     *
+     * @param  Builder<Position>  $query
+     * @return array{0: int, 1: int, 2: ?string}
+     */
+    private function addCalculatedResults(Builder $query, int $wins, int $losses, ?string $realized): array
+    {
+        (clone $query)
+            ->whereNull('pnl')
+            ->select(self::POSITION_COLUMNS)
+            ->with(self::FILL_RELATION)
+            ->chunkById(500, function (Collection $positions) use (&$wins, &$losses, &$realized): void {
+                foreach ($positions as $position) {
+                    $pnl = $this->calculatedPnl($position);
+                    if ($pnl === null) {
+                        continue;
+                    }
+
+                    $wins += bccomp($pnl, '0', 18) > 0 ? 1 : 0;
+                    $losses += bccomp($pnl, '0', 18) < 0 ? 1 : 0;
+                    $realized = bcadd($realized ?? '0', $pnl, 16);
+                }
+            });
+
+        return [$wins, $losses, $realized];
     }
 
     /**
@@ -135,6 +134,7 @@ final class PositionsController extends Controller
             ->with([
                 'exchangeSymbol:id,symbol_id,quote,price_precision,quantity_precision,tick_size',
                 'exchangeSymbol.symbol:id,token,name,image_url',
+                self::FILL_RELATION,
             ])
             ->orderByDesc('closed_at')
             ->orderByDesc('id')
@@ -150,16 +150,6 @@ final class PositionsController extends Controller
             ->whereBelongsTo($account)
             ->where('status', 'closed')
             ->whereNotNull('closed_at');
-    }
-
-    private function realizedPnlExpression(): string
-    {
-        return "COALESCE(pnl, CASE
-            WHEN opening_price IS NULL OR closing_price IS NULL OR quantity IS NULL THEN NULL
-            WHEN direction = 'LONG' THEN (closing_price - opening_price) * quantity
-            WHEN direction = 'SHORT' THEN (opening_price - closing_price) * quantity
-            ELSE NULL
-        END)";
     }
 
     /**
@@ -222,7 +212,8 @@ final class PositionsController extends Controller
         $margin = $position->margin !== null ? (string) $position->margin : null;
 
         return [
-            'entry_price' => $this->formatPrice($position->opening_price, $exchangeSymbol),
+            // The weighted entry, as the web shows it; the stored opening price is only the first fill.
+            'entry_price' => $this->formatPrice($this->figures->displayEntryPrice($this->figures->entryPrice($position)), $exchangeSymbol),
             'exit_price' => $this->formatPrice($position->closing_price, $exchangeSymbol),
             'quantity' => $this->formatQuantity($position->quantity, $exchangeSymbol),
             'margin' => $this->formattedMargin($margin),
@@ -247,15 +238,25 @@ final class PositionsController extends Controller
 
     private function calculatedPnl(Position $position): ?string
     {
-        if ($position->opening_price === null || $position->closing_price === null || $position->quantity === null) {
+        $entryPrice = $this->figures->entryPrice($position);
+
+        if ($entryPrice === null || $position->closing_price === null || $position->quantity === null) {
             return null;
         }
 
-        $difference = mb_strtoupper((string) $position->direction) === 'SHORT'
-            ? bcsub((string) $position->opening_price, (string) $position->closing_price, 18)
-            : bcsub((string) $position->closing_price, (string) $position->opening_price, 18);
+        // Same rule as the summary: without a known side there is no result.
+        $direction = mb_strtoupper((string) $position->direction);
 
-        return $this->trimNumber(bcmul($difference, (string) $position->quantity, 18));
+        if ($direction !== 'LONG' && $direction !== 'SHORT') {
+            return null;
+        }
+
+        return $this->trimNumber(PositionFigures::grossResult(
+            $direction,
+            $entryPrice,
+            (string) $position->closing_price,
+            (string) $position->quantity,
+        ));
     }
 
     private function formatPrice(mixed $price, mixed $exchangeSymbol): ?string
@@ -282,6 +283,12 @@ final class PositionsController extends Controller
 
     private function trimNumber(string $number): string
     {
+        // A very small float prints in exponent form, where trailing zeros
+        // belong to the exponent.
+        if (stripos($number, 'e') !== false) {
+            $number = sprintf('%.18F', (float) $number);
+        }
+
         if (str_contains($number, '.')) {
             $number = mb_rtrim(mb_rtrim($number, '0'), '.');
         }

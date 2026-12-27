@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\StorePushDeviceRequest;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 use Kraite\Core\Models\AppPushDevice;
@@ -15,7 +16,18 @@ final class PushDeviceController extends Controller
 {
     public function store(StorePushDeviceRequest $request): JsonResponse
     {
-        $device = DB::transaction(fn (): AppPushDevice => $this->registerDevice($request));
+        $register = fn (): AppPushDevice => DB::transaction(
+            fn (): AppPushDevice => $this->registerDevice($request),
+            attempts: 3,
+        );
+
+        try {
+            $device = $register();
+        } catch (UniqueConstraintViolationException) {
+            // A parallel first registration of this phone inserted the row
+            // while we held nothing to lock; the second pass updates it.
+            $device = $register();
+        }
 
         return response()->json([
             'data' => [

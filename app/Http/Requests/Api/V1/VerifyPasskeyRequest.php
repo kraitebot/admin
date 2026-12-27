@@ -25,11 +25,13 @@ final class VerifyPasskeyRequest extends PasskeyCredentialRequest
     {
         return [
             'challenge_id' => ['required', 'uuid'],
-            'credential' => ['required', 'array'],
-            'credential.id' => ['required', 'string'],
-            'credential.rawId' => ['required', 'string'],
+            // The size bounds sit far above any real authenticator answer.
+            'credential' => ['required', 'array', 'max:10'],
+            'credential.id' => ['required', 'string', 'max:2048'],
+            'credential.rawId' => ['required', 'string', 'max:2048'],
             'credential.type' => ['required', 'string', 'in:public-key'],
-            'credential.response' => ['required', 'array'],
+            'credential.response' => ['required', 'array', 'max:10'],
+            'credential.response.*' => ['nullable', 'max:65536'],
             'device_name' => ['nullable', 'string', 'max:100'],
         ];
     }

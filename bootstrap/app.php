@@ -3,6 +3,9 @@
 use App\Http\Middleware\EnsureAdmin;
 use App\Http\Middleware\EnsureTrader;
 use App\Http\Middleware\SecurityHeaders;
+use App\Support\MobileApiRequest;
+use App\Support\RoleHome;
+use App\Support\SecretInput;
 use Dotenv\Dotenv;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -11,10 +14,9 @@ use Illuminate\Http\Request;
 use Laravel\Sanctum\Http\Middleware\CheckAbilities;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
-// Load the shared kraite env file BEFORE Laravel boots config. If
-// this runs inside a service provider's register() instead, the
-// values are not visible to config/*.php (config is read earlier).
-$kraiteEnv = '/home/waygou/.env.kraite';
+// Load the shared Kraite env file before Laravel boots config. The shared
+// file is local to the workspace; no production host path is assumed here.
+$kraiteEnv = dirname(__DIR__, 2).'/.env.kraite';
 if (is_readable($kraiteEnv)) {
     Dotenv::createImmutable(dirname($kraiteEnv), basename($kraiteEnv))->safeLoad();
 }
@@ -40,10 +42,10 @@ return Application::configure(basePath: dirname(__DIR__))
         // (AuthenticatedSessionController::store): sysadmins land on the
         // console, everyone else on the trader dashboard. Without this the
         // framework default sends every authenticated user to `dashboard`.
-        $middleware->redirectUsersTo(fn ($request) => $request->user()?->is_admin
-            ? route('system.dashboard', absolute: false)
-            : route('dashboard', absolute: false));
+        $middleware->redirectUsersTo(fn ($request) => RoleHome::path((bool) $request->user()?->is_admin));
 
+        // A password change or reset ends every other browser session.
+        $middleware->authenticateSessions();
         $middleware->alias([
             'admin' => EnsureAdmin::class,
             'trader' => EnsureTrader::class,
@@ -55,6 +57,10 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->dontFlash(SecretInput::FIELDS);
+        $exceptions->shouldRenderJsonWhen(fn (Request $request): bool => MobileApiRequest::matches($request)
+            || $request->expectsJson());
+
         // A form left open past the session lifetime posts a dead CSRF token.
         // Instead of the bare 419 wall, bounce back to the page it came from
         // with the harmless input restored, so the visitor just re-submits.
@@ -77,13 +83,18 @@ return Application::configure(basePath: dirname(__DIR__))
             $fallback = route('login');
             $previous = url()->previous($fallback);
 
-            if (parse_url($previous, PHP_URL_HOST) !== $request->getHost()) {
+            $origin = parse_url($previous);
+            $port = $origin['port'] ?? (($origin['scheme'] ?? null) === 'https' ? 443 : 80);
+
+            if (($origin['scheme'] ?? null) !== $request->getScheme()
+                || ($origin['host'] ?? null) !== $request->getHost()
+                || $port !== (int) $request->getPort()) {
                 $previous = $fallback;
             }
 
             return redirect()
                 ->to($previous)
-                ->withInput($request->except('password', 'password_confirmation', '_token'))
+                ->withInput($request->except([...SecretInput::FIELDS, '_token']))
                 ->with('status', 'Your session expired for security. Please try again.');
         });
     })->create();

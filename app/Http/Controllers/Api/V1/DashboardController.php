@@ -5,63 +5,52 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
-use App\Http\Controllers\DashboardController as WebDashboardController;
 use App\Http\Requests\Api\V1\DashboardRequest;
+use App\Models\User;
+use App\Services\Dashboard\DashboardPayload;
+use App\Services\MobileAccounts;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Kraite\Core\Models\Account;
 
 final class DashboardController extends Controller
 {
-    public function __invoke(DashboardRequest $request, WebDashboardController $dashboard): JsonResponse
+    public function __invoke(DashboardRequest $request, DashboardPayload $dashboard, MobileAccounts $mobileAccounts): JsonResponse
     {
         $validated = $request->validated();
 
-        $accounts = Account::query()
-            ->with(['apiSystem', 'user.subscription'])
-            ->where('user_id', $request->user()->id)
-            ->orderBy('name')
-            ->get();
-
-        $accountId = isset($validated['account_id']) ? (int) $validated['account_id'] : null;
-        $selected = $this->selectedAccount($accounts, $accountId);
+        $accounts = $mobileAccounts->ownedBy($request->user()->id);
+        $selected = $mobileAccounts->selected($accounts, $validated['account_id'] ?? null);
 
         return response()->json([
             'data' => [
-                'accounts' => $accounts->map($this->accountPayload(...))->values(),
+                'accounts' => $mobileAccounts->payload($accounts),
                 'selected_account_id' => $selected?->id,
                 'dashboard' => $selected
-                    ? Cache::remember("mobile-dashboard:account:{$selected->id}", 5, fn (): array => $dashboard->mobilePayload($selected))
+                    ? $this->dashboardPayload($dashboard, $selected, $request->user())
                     : null,
             ],
         ]);
     }
 
     /**
-     * @param  Collection<int, Account>  $accounts
+     * The market and position figures are cached for a few seconds. The
+     * country offer is not: it belongs to this request and disappears the
+     * moment the trader answers it. The key follows the trader's day basis and
+     * the account's own settings, so a change to either shows at once.
+     *
+     * @return array<string, mixed>
      */
-    private function selectedAccount(Collection $accounts, ?int $accountId): ?Account
+    private function dashboardPayload(DashboardPayload $dashboard, Account $account, User $user): array
     {
-        $selected = $accountId !== null
-            ? $accounts->firstWhere('id', $accountId)
-            : $accounts->first();
+        $key = implode(':', [
+            'mobile-dashboard:account', $account->id, (int) $user->utc_offset_minutes,
+            $account->updated_at?->getTimestamp(), $account->total_positions_long, $account->total_positions_short,
+        ]);
 
-        if ($accountId !== null && ! $selected) {
-            abort(404);
-        }
-
-        return $selected;
-    }
-
-    /** @return array{id: int, name: string, exchange: string, is_trading: bool} */
-    private function accountPayload(Account $account): array
-    {
         return [
-            'id' => $account->id,
-            'name' => $account->name,
-            'exchange' => $account->apiSystem?->name ?? 'Unknown',
-            'is_trading' => $account->isReadyToTrade(),
+            ...Cache::remember($key, 5, fn (): array => $dashboard->mobile($account)),
+            'day_basis_hint' => $dashboard->dayBasisHint(),
         ];
     }
 }

@@ -94,7 +94,7 @@ function App() {
 
   // UI typeface swap — drives --font-sans + --font-display (data stays mono)
   React.useEffect(() => {
-    const f = UI_FONTS[t.uiFont] || UI_FONTS.inter;
+    const f = UI_FONTS[t.uiFont] || UI_FONTS.grotesk;
     const root = document.documentElement.style;
     root.setProperty('--font-sans', f.sans);
     root.setProperty('--font-display', f.display);

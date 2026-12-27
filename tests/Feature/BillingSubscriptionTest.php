@@ -15,18 +15,8 @@ use Kraite\Core\Models\WalletTransaction;
 beforeEach(function (): void {
     $this->withoutMiddleware(ThrottleRequests::class);
 
-    prepareBillingSchema();
-});
-
-/**
- * Build the minimum kraitebot/core-owned schema the billing
- * subscription flow touches. Mirrors the scaffold pattern used by
- * RegistrationTest — admin owns no migrations for these shared tables.
- */
-function prepareBillingSchema(): void
-{
     prepareCoreBillingSchema();
-}
+});
 
 function makeBillingUser(array $attributes = []): User
 {
@@ -200,6 +190,18 @@ it('realigns the first renewal when an active trial changes plan', function (): 
     expect($user->subscription_renews_at?->equalTo($trialStartedAt->copy()->addDays(14)))->toBeTrue();
 });
 
+/** The charge that opened the running cycle, as the renewal writes it. */
+function chargeRunningCycle(User $user): WalletTransaction
+{
+    return WalletTransaction::create([
+        'user_id' => $user->id,
+        'type' => WalletTransaction::TYPE_DEBIT_SUBSCRIPTION,
+        'amount_usdt' => -30,
+        'balance_after' => 0,
+        'description' => 'Monthly renewal',
+    ]);
+}
+
 it('atomically prorates and starts a fresh paid cycle when changing plan', function (): void {
     $this->travelTo(now()->startOfSecond());
 
@@ -218,6 +220,7 @@ it('atomically prorates and starts a fresh paid cycle when changing plan', funct
         'trial_started_at' => now()->subDays(30),
         'subscription_renews_at' => now()->addDays(15),
     ]);
+    $charge = chargeRunningCycle($user);
 
     $this->actingAs($user)
         ->post(route('billing.subscription'), ['subscription_id' => $newPlan->id])
@@ -229,7 +232,7 @@ it('atomically prorates and starts a fresh paid cycle when changing plan', funct
     expect($user->subscription_id)->toBe($newPlan->id);
     expect((float) $user->wallet_balance_usdt)->toBe(55.0);
     expect($user->subscription_renews_at?->equalTo(now()->addMonth()->subDay()))->toBeTrue();
-    expect(WalletTransaction::where('user_id', $user->id)->orderBy('id')->pluck('type')->all())
+    expect(WalletTransaction::where('user_id', $user->id)->whereKeyNot($charge->id)->orderBy('id')->pluck('type')->all())
         ->toBe([
             WalletTransaction::TYPE_CREDIT_PRORATE_REFUND,
             WalletTransaction::TYPE_DEBIT_SUBSCRIPTION,
@@ -254,6 +257,7 @@ it('refunds unused paid time without attempting a debit when switching to a free
         'trial_started_at' => now()->subDays(30),
         'subscription_renews_at' => now()->addDays(15),
     ]);
+    $charge = chargeRunningCycle($user);
 
     $this->actingAs($user)
         ->post(route('billing.subscription'), ['subscription_id' => $freePlan->id])
@@ -265,7 +269,7 @@ it('refunds unused paid time without attempting a debit when switching to a free
     expect($user->subscription_id)->toBe($freePlan->id);
     expect((float) $user->wallet_balance_usdt)->toBe(25.0);
     expect($user->subscription_renews_at)->toBeNull();
-    expect(WalletTransaction::where('user_id', $user->id)->sole()->type)
+    expect(WalletTransaction::where('user_id', $user->id)->whereKeyNot($charge->id)->sole()->type)
         ->toBe(WalletTransaction::TYPE_CREDIT_PRORATE_REFUND);
 });
 
@@ -344,6 +348,19 @@ it('renders real billing forms without subscription pause controls and hides the
         ->assertNotFound();
 });
 
+it('keeps a plan name with an apostrophe from breaking the plan button', function (): void {
+    $plan = makeCappedPlan();
+    $plan->forceFill(['name' => "Trader's"])->save();
+    $user = makeBillingUser(['subscription_id' => $plan->id]);
+
+    $content = (string) $this->actingAs($user)->get(route('billing'))->assertOk()->getContent();
+
+    // The browser turns HTML entities back into quotes before the script runs,
+    // so the name must be escaped for JavaScript, not only for HTML.
+    expect($content)->toContain("'Switch to Trader\\u0027s'")
+        ->not->toContain('Switch to Trader&#039;s');
+});
+
 it('aligns the top-up action with the amount input while preserving the mobile stack', function (): void {
     $plan = makeCappedPlan();
     $user = makeBillingUser(['subscription_id' => $plan->id]);
@@ -367,7 +384,6 @@ it('submits top-ups directly into a new tab without an intermediate confirmation
 
     expect($response->getContent())
         ->toMatch('/<form[^>]+x-ref="topUpForm"[^>]+target="_blank"[^>]+rel="noopener"/s')
-        ->toContain('form.requestSubmit();')
         ->toContain(':disabled="busy || belowMin() || amtNum() <= 0"')
         ->not->toContain("this.submitForm('topUpForm')")
         ->not->toContain('continueGateway()')

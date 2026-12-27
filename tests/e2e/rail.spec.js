@@ -28,23 +28,19 @@ test('keeps the active projection child highlight aligned after selecting Monthl
 
     const highlight = page.locator('nav[data-rail] span[aria-hidden="true"]').first();
     await expect(highlight).toBeVisible();
-    await page.waitForTimeout(500);
-    await expectAligned(highlight, monthlyLink);
+    await expect(() => expectAligned(highlight, monthlyLink)).toPass();
 
     await page.setViewportSize({ width: 1100, height: 600 });
-    await page.waitForTimeout(500);
-    await expectAligned(highlight, monthlyLink);
+    await expect(() => expectAligned(highlight, monthlyLink)).toPass();
 
     await projectionsButton.click();
     await expect(highlight).toBeHidden();
     await projectionsButton.click();
-    await page.waitForTimeout(800);
-    await expectAligned(highlight, monthlyLink);
+    await expect(() => expectAligned(highlight, monthlyLink)).toPass();
 
     await projectionsButton.click();
     await projectionsButton.click();
-    await page.waitForTimeout(800);
-    await expectAligned(highlight, monthlyLink);
+    await expect(() => expectAligned(highlight, monthlyLink)).toPass();
 });
 
 test('reveals the active projection child in a short desktop rail', async ({ page }) => {
@@ -55,13 +51,13 @@ test('reveals the active projection child in a short desktop rail', async ({ pag
     const railViewport = page.locator('[data-rail-scroll]');
     const yearlyLink = page.getByRole('link', { name: 'Yearly', exact: true });
     await expect(yearlyLink).toBeVisible();
-    await page.waitForTimeout(500);
+    await expect(async () => {
+        const [viewportBox, linkBox] = await Promise.all([
+            railViewport.boundingBox(),
+            yearlyLink.boundingBox(),
+        ]);
 
-    const [viewportBox, linkBox] = await Promise.all([
-        railViewport.boundingBox(),
-        yearlyLink.boundingBox(),
-    ]);
-
-    expect(linkBox.y).toBeGreaterThanOrEqual(viewportBox.y - 1);
-    expect(linkBox.y + linkBox.height).toBeLessThanOrEqual(viewportBox.y + viewportBox.height + 1);
+        expect(linkBox.y).toBeGreaterThanOrEqual(viewportBox.y - 1);
+        expect(linkBox.y + linkBox.height).toBeLessThanOrEqual(viewportBox.y + viewportBox.height + 1);
+    }).toPass();
 });

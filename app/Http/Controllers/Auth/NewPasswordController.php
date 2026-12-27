@@ -5,14 +5,16 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Auth\NewPasswordRequest;
 use App\Models\User;
+use App\Services\SignInRevoker;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
-use Illuminate\Validation\Rules\Password as PasswordRule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
@@ -20,21 +22,18 @@ final class NewPasswordController extends Controller
 {
     public function create(Request $request): View
     {
-        $email = (string) $request->query('email', '');
-
         return view('auth.reset-password', [
             'request' => $request,
-            'needsName' => $this->userNeedsName($email),
+            'requiresName' => NewPasswordRequest::userNeedsName($request->query('email'), $request->route('token')),
         ]);
     }
 
     /**
      * @throws ValidationException
      */
-    public function store(Request $request): RedirectResponse
+    public function store(NewPasswordRequest $request): RedirectResponse
     {
-        $needsName = $this->userNeedsName((string) $request->input('email'));
-        $request->validate($this->passwordRules($needsName));
+        $needsName = $request->needsName();
         $status = Password::reset(
             $request->only('email', 'password', 'password_confirmation', 'token'),
             function (User $user) use ($request, $needsName): void {
@@ -50,22 +49,6 @@ final class NewPasswordController extends Controller
         return view('auth.reset-password-invalid');
     }
 
-    /** @return array<string, array<int, string|PasswordRule>> */
-    private function passwordRules(bool $needsName): array
-    {
-        $rules = [
-            'token' => ['required'],
-            'email' => ['required', 'email'],
-            'password' => ['required', 'confirmed', PasswordRule::min(8)->mixedCase()->numbers()],
-        ];
-
-        if ($needsName) {
-            $rules['name'] = ['required', 'string', 'min:2', 'max:255'];
-        }
-
-        return $rules;
-    }
-
     private function resetPassword(User $user, Request $request, bool $needsName): void
     {
         $attributes = [
@@ -77,7 +60,13 @@ final class NewPasswordController extends Controller
             $attributes['name'] = trim($request->string('name')->toString());
         }
 
-        $user->forceFill($attributes)->save();
+        DB::transaction(function () use ($user, $attributes): void {
+            $user->forceFill($attributes)->save();
+
+            // A reset signs out everything: the new hash ends every browser
+            // session, and the phone is signed out here.
+            app(SignInRevoker::class)->signOutPhones($user);
+        });
 
         event(new PasswordReset($user));
     }
@@ -97,16 +86,5 @@ final class NewPasswordController extends Controller
         return back()
             ->withInput($request->only('email', 'name'))
             ->withErrors(['email' => __($status)]);
-    }
-
-    private function userNeedsName(string $email): bool
-    {
-        if ($email === '') {
-            return false;
-        }
-
-        $user = User::where('email', $email)->first();
-
-        return $user !== null && blank($user->name);
     }
 }

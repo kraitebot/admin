@@ -1,4 +1,7 @@
-@props(['devUsers' => collect(), 'devQuickPickPassword' => null])
+@php
+    $devUsers ??= collect();
+    $devQuickPickPassword ??= null;
+@endphp
 <x-auth-layout title="Kraite — Sign in">
     <div class="mb-5">
         <div class="font-mono text-[10px] font-medium tracking-[0.12em] uppercase text-fg-3 mb-1.5">Operator console</div>
@@ -8,6 +11,12 @@
     @if(session('status'))
         <div class="mb-4 py-2.5 px-3 rounded-control bg-pnlup-bg text-pnlup text-[12.5px] font-medium border" style="border-color: color-mix(in srgb, var(--accent) 38%, transparent);">
             {{ session('status') }}
+        </div>
+    @endif
+
+    @if(session('error'))
+        <div class="mb-4 py-2.5 px-3 rounded-control bg-pnldown-bg text-pnldown text-[12.5px] font-medium border" style="border-color: color-mix(in srgb, var(--danger) 38%, transparent);">
+            {{ session('error') }}
         </div>
     @endif
 

@@ -2,9 +2,8 @@
 
 declare(strict_types=1);
 
-use App\Http\Controllers\DashboardController;
+use App\Services\Dashboard\AccountKpis;
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Kraite\Core\Enums\ProjectionFormat;
@@ -13,6 +12,7 @@ use Kraite\Core\Models\Account;
 use Kraite\Core\Support\Financial\AccountFinancials;
 use Kraite\Core\Support\Financial\ProjectionCompounder;
 use Kraite\Core\Support\Financial\Window;
+use Tests\Support\CoreSchema;
 
 /**
  * Transferred money is not performance. Every percentage the products
@@ -23,19 +23,7 @@ use Kraite\Core\Support\Financial\Window;
 beforeEach(function (): void {
     $this->travelTo(CarbonImmutable::parse('2026-07-29 12:00:00'));
 
-    Schema::create('positions', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->string('status');
-        $table->decimal('pnl', 20, 8)->nullable();
-        $table->timestamp('closed_at')->nullable();
-    });
-    Schema::create('account_balance_history', function (Blueprint $table): void {
-        $table->id();
-        $table->unsignedBigInteger('account_id');
-        $table->decimal('total_wallet_balance', 20, 8)->nullable();
-        $table->timestamps();
-    });
+    CoreSchema::create('positions', 'account_balance_history');
 });
 
 afterEach(function (): void {
@@ -210,7 +198,7 @@ it('shows no portfolio chip on a day that only moved money around', function ():
  */
 function dashboardKpis(Account $account): array
 {
-    $method = new ReflectionMethod(DashboardController::class, 'kpis');
+    $method = new ReflectionMethod(AccountKpis::class, 'kpis');
 
-    return $method->invoke(new DashboardController, $account, []);
+    return $method->invoke(app(AccountKpis::class), $account, []);
 }

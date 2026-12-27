@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Support\MobileApiRequest;
 use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\Request;
@@ -33,6 +34,7 @@ final class EnsureTrader
 
     private function shouldRedirectToSystem(?Authenticatable $user, Request $request): bool
     {
-        return $user !== null && $request->isMethodSafe() && ! $request->expectsJson();
+        return $user !== null && $request->isMethodSafe() && ! $request->expectsJson()
+            && ! MobileApiRequest::matches($request);
     }
 }

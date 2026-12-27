@@ -1,4 +1,10 @@
-@props(['request', 'requiresName' => false])
+@php
+    $requiresName ??= false;
+    // A crafted link or form can send a list where text belongs.
+    $email = old('email', $request->email);
+    $email = is_string($email) ? $email : '';
+    $name = is_string(old('name')) ? old('name') : '';
+@endphp
 <x-auth-layout title="Kraite — Reset password">
     <div class="mb-5">
         <div class="font-mono text-[10px] font-medium tracking-[0.12em] uppercase text-fg-3 mb-1.5">Password reset</div>
@@ -14,7 +20,7 @@
 
         <label class="flex flex-col gap-1.5">
             <span class="font-mono text-[10px] font-medium tracking-[0.08em] uppercase text-fg-3">Email</span>
-            <input type="email" name="email" value="{{ old('email', $request->email) }}" required readonly
+            <input type="email" name="email" value="{{ $email }}" required readonly
                    class="h-10 px-3 bg-ink-0 border border-ink-3 rounded-control text-[13px] text-ink-9 font-sans opacity-70"/>
             @error('email')<span class="font-mono text-[11px] text-pnldown">{{ $message }}</span>@enderror
         </label>
@@ -22,7 +28,7 @@
         @if($requiresName)
             <label class="flex flex-col gap-1.5">
                 <span class="font-mono text-[10px] font-medium tracking-[0.08em] uppercase text-fg-3">Full name</span>
-                <input type="text" name="name" value="{{ old('name') }}" required autofocus
+                <input type="text" name="name" value="{{ $name }}" required autofocus
                        class="h-10 px-3 bg-ink-0 border border-ink-3 rounded-control text-[13px] text-ink-9 font-sans transition-colors duration-fast ease-out focus:border-accent focus:outline-none"/>
                 @error('name')<span class="font-mono text-[11px] text-pnldown">{{ $message }}</span>@enderror
             </label>

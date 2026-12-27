@@ -7,6 +7,7 @@ namespace App\Http\Requests\Api\V1;
 use App\Models\User;
 use Illuminate\Auth\Events\Lockout;
 use Illuminate\Contracts\Validation\ValidationRule;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
@@ -38,7 +39,14 @@ final class LoginRequest extends FormRequest
             ->where('email', Str::lower($this->string('email')->toString()))
             ->first();
 
-        if (! $user || ! Hash::check($this->string('password')->toString(), $user->password)) {
+        // An unknown address is checked against a throwaway hash, so it takes
+        // as long to refuse as a wrong password does.
+        $passwordMatches = Hash::check(
+            $this->string('password')->toString(),
+            $user->password ?? Cache::rememberForever('auth.unknown-user-hash', fn (): string => Hash::make(Str::random(40))),
+        );
+
+        if (! $user || ! $passwordMatches) {
             RateLimiter::hit($this->throttleKey(), 60);
 
             throw ValidationException::withMessages([

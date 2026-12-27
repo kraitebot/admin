@@ -13,6 +13,11 @@ return new class extends Migration
      */
     public function up(): void
     {
+        // The shared database may already hold the table from another owner.
+        if (Schema::hasTable('passkeys')) {
+            return;
+        }
+
         Schema::create('passkeys', function (Blueprint $table) {
             $table->id();
             $table->foreignId('user_id')->constrained()->restrictOnDelete();
@@ -21,8 +26,6 @@ return new class extends Migration
             $table->json('credential');
             $table->timestamp('last_used_at')->nullable();
             $table->timestamps();
-
-            $table->index('user_id');
         });
     }
 

@@ -38,7 +38,10 @@ it('offers a country only once, however many pages are loaded', function (): voi
     $user = User::factory()->create(['utc_offset_minutes' => 120]);
 
     $first = DayBasisLocationHint::for($user, 'PT');
-    $first->remember();
+    // The trader answers the offer.
+    $this->actingAs($user)
+        ->postJson('https://admin.kraite.test/profile/day-basis-hint', ['country_code' => 'PT', 'accept' => false])
+        ->assertSuccessful();
 
     expect($first)->not->toBeNull()
         ->and(DayBasisLocationHint::for($user->fresh(), 'PT'))->toBeNull();

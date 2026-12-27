@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Http\Controllers\System;
 
 use App\Http\Controllers\Controller;
+use Illuminate\Http\JsonResponse;
 use Illuminate\View\View;
+use Kraite\Core\Support\Fleet\FleetMetricsRepository;
 use Kraite\Core\Models\Server;
 
 final class InfraController extends Controller
@@ -13,14 +15,35 @@ final class InfraController extends Controller
     /**
      * Infrastructure surface — the server layer beneath the fleet: the
      * egress-IP allowlist (server-rendered from the real roster) plus live node
-     * reachability and control-plane vitals (both polled client-side from the
-     * existing dashboard JSON feeds).
+     * reachability and control-plane vitals (the fleet from this page's own feed,
+     * the vitals from the dashboard health feed).
      */
     public function index(): View
     {
         return view('system.infra', [
             'egressIps' => $this->egressIps(),
+            // Seeds the first paint, so the page does not open empty.
+            'initial' => [
+                'fleet' => $this->fleet(),
+                'control' => app(DashboardController::class)->health()->getData(true),
+            ],
         ]);
+    }
+
+    /** The poll feed: fleet heartbeats only, none of the overview's queries. */
+    public function data(): JsonResponse
+    {
+        return response()->json(['fleet' => $this->fleet()]);
+    }
+
+    /**
+     * Null when the heartbeat store cannot be read: unknown, not "no servers".
+     *
+     * @return array<int, array<string, mixed>>|null
+     */
+    private function fleet(): ?array
+    {
+        return rescue(fn (): array => app(FleetMetricsRepository::class)->all(), null);
     }
 
     /**

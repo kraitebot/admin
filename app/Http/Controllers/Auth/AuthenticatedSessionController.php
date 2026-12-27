@@ -1,16 +1,19 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers\Auth;
 
+use App\Support\Accounts\ConnectivityDrafts;
+use Kraite\Core\Models\Account;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\LoginRequest;
+use App\Support\RoleHome;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Routing\Route as RoutingRoute;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Route;
 use Illuminate\View\View;
 use stdClass;
 
@@ -46,17 +49,11 @@ final class AuthenticatedSessionController extends Controller
         // leaves that page waiting, and sending the next person there just
         // walls them with a 403 — so a non-admin drops it and lands on their
         // own dashboard instead.
-        if ($this->intendedRequiresDifferentRole($request, $isAdmin)) {
-            $request->session()->forget('url.intended');
-        }
+        RoleHome::forgetForeignIntended($request, $isAdmin);
 
         $request->session()->regenerate();
 
-        $target = $isAdmin
-            ? route('system.dashboard', absolute: false)
-            : route('dashboard', absolute: false);
-
-        return redirect()->intended($target);
+        return redirect()->intended(RoleHome::path($isAdmin));
     }
 
     /**
@@ -102,45 +99,12 @@ final class AuthenticatedSessionController extends Controller
     /** @return Collection<int|string, Collection<int, stdClass>> */
     private function quickPickAccountsByUser(): Collection
     {
-        return DB::table('accounts')
+        return Account::query()->toBase()
             ->join('api_systems', 'api_systems.id', '=', 'accounts.api_system_id')
+            ->whereIn('accounts.id', Account::query()->tap(ConnectivityDrafts::exclude(...))->select('accounts.id'))
             ->select('accounts.user_id', 'accounts.name as account_name', 'api_systems.name as exchange')
             ->orderBy('api_systems.name')
             ->get()
             ->groupBy('user_id');
-    }
-
-    /**
-     * Whether the page waiting behind this login belongs to the other role.
-     * Resolved from route middleware so future role-specific routes are
-     * covered without maintaining a path list.
-     */
-    private function intendedRequiresDifferentRole(Request $request, bool $isAdmin): bool
-    {
-        $intended = $request->session()->get('url.intended');
-
-        if (! is_string($intended) || $intended === '') {
-            return false;
-        }
-
-        // Matched without binding the route: this is a read-only question
-        // asked mid-request, and binding would hand the shared route objects
-        // the parameters of a fabricated request.
-        $probe = Request::create($intended);
-        $match = collect(Route::getRoutes())->first(fn (RoutingRoute $route): bool => $route->matches($probe));
-
-        if ($match !== null) {
-            $incompatibleMiddleware = $isAdmin ? 'trader' : 'admin';
-
-            return in_array($incompatibleMiddleware, $match->gatherMiddleware(), true);
-        }
-
-        return $this->fallbackRequiresDifferentRole($intended, $isAdmin);
-    }
-
-    private function fallbackRequiresDifferentRole(string $intended, bool $isAdmin): bool
-    {
-        return ! $isAdmin
-            && str_starts_with((string) parse_url($intended, PHP_URL_PATH), '/system');
     }
 }

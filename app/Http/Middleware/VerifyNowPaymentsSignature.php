@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Services\Billing\NowPaymentsSignature;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Kraite\Core\Support\Billing\NowPaymentsClient;
+use stdClass;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -19,9 +21,16 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * Without a valid signature this is treated as an unauthenticated
  * request and aborts with 401 — never reaching the controller.
+ *
+ * Only the verified body is handed on. Query string and form input are
+ * not signed, so the controller must never read them.
  */
 final class VerifyNowPaymentsSignature
 {
+    public const PAYLOAD_ATTRIBUTE = 'nowpayments_verified_payload';
+
+    public function __construct(private readonly NowPaymentsSignature $signatures) {}
+
     public function handle(Request $request, Closure $next): Response
     {
         $secret = NowPaymentsClient::ipnSecret();
@@ -36,29 +45,24 @@ final class VerifyNowPaymentsSignature
             abort(401, 'Missing NOWPayments signature.');
         }
 
-        $this->assertSignature($request, $signature, $secret);
+        $request->attributes->set(self::PAYLOAD_ATTRIBUTE, $this->verifiedPayload($request, $signature, $secret));
 
         return $next($request);
     }
 
-    private function assertSignature(Request $request, string $signature, string $secret): void
+    /** @return array<array-key, mixed> */
+    private function verifiedPayload(Request $request, string $signature, string $secret): array
     {
-        $data = json_decode($request->getContent(), associative: true);
+        $body = $request->getContent();
+        $payload = json_decode($body);
 
-        if (! is_array($data)) {
+        if (! $payload instanceof stdClass) {
             abort(400, 'Invalid NOWPayments payload.');
         }
 
-        $this->ksortRecursive($data);
-        $sortedJson = json_encode($data, JSON_UNESCAPED_SLASHES);
+        $data = (array) json_decode($body, associative: true);
 
-        if ($sortedJson === false) {
-            abort(400, 'Could not re-serialise NOWPayments payload.');
-        }
-
-        $expected = hash_hmac('sha512', $sortedJson, $secret);
-
-        if (! hash_equals(strtolower($expected), strtolower($signature))) {
+        if (! $this->signatures->matches($body, $payload, $signature, $secret)) {
             Log::warning('[NOWPayments] signature mismatch', [
                 'received_sig_prefix' => substr($signature, 0, 16),
                 'order_id' => $data['order_id'] ?? null,
@@ -68,19 +72,7 @@ final class VerifyNowPaymentsSignature
 
             abort(401, 'Invalid NOWPayments signature.');
         }
-    }
 
-    /**
-     * @param  array<mixed>  $data
-     */
-    private function ksortRecursive(array &$data): void
-    {
-        ksort($data);
-
-        foreach ($data as &$value) {
-            if (is_array($value)) {
-                $this->ksortRecursive($value);
-            }
-        }
+        return $data;
     }
 }

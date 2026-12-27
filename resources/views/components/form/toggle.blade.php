@@ -1,17 +1,18 @@
 {{-- Toggle — pill switch; green = enabled/on (trading-enabled is safe/go).
      The system-wide switch. Props: model (Alpine bool expression),
-     disabledExpr (Alpine bool expression). --}}
+     disabledExpr (Alpine bool expression), label (its accessible name). --}}
 @props([
     'model',
     'disabledExpr' => 'false',
     'checkedExpr' => null,
     'clickExpr' => null,
+    'label' => null,
 ])
 @php
     $checked = $checkedExpr ?: $model;
     $click = $clickExpr ?: "{$model} = !{$model}";
 @endphp
-<button type="button" role="switch"
+<button type="button" role="switch" @if($label) aria-label="{{ $label }}" @endif
         :aria-checked="{{ $checked }}"
         :disabled="{{ $disabledExpr }}"
         @click="{{ $click }}"
