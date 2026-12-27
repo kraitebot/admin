@@ -1636,7 +1636,7 @@
             "dist": {
                 "type": "path",
                 "url": "../packages/kraitebot/core",
-                "reference": "13c3fb1ef4c5efd9a10150c2e187eda73bb2f5f3"
+                "reference": "0eeae7ff3f817cd44b2d164b299987e9854e5906"
             },
             "require": {
                 "angle/chrono": "^1.0",
